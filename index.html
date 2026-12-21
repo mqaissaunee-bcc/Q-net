@@ -169,6 +169,7 @@ footer{font-size:12px;color:var(--mute);padding:0 14px 8px}
     <tr><td><b>Router</b></td><td><code>enable</code> <code>configure terminal</code> <code>hostname</code> <code>interface g0/0</code> <code>ip address IP MASK</code> <code>no shutdown</code> <code>ip route NET MASK NEXT-HOP</code> <code>ip dhcp pool NAME</code> (<code>network</code>, <code>default-router</code>, <code>dns-server</code>) <code>ip dhcp excluded-address</code> <code>enable secret</code> <code>line vty 0 4</code> (<code>password</code>, <code>login</code>) <code>banner motd</code><br><code>show ip interface brief</code> <code>show ip route</code> <code>show arp</code> <code>show running-config</code> <code>show ip dhcp binding</code> <code>show protocols</code> <code>debug ip icmp</code> <code>ping</code> <code>traceroute</code> <code>telnet</code></td></tr>
     <tr><td><b>Switch</b></td><td><code>show mac address-table</code> <code>show interfaces status</code> <code>show vlan brief</code> <code>interface vlan 1</code> <code>ip address</code> <code>ip default-gateway</code> <code>hostname</code> <code>enable secret</code> <code>line vty 0 4</code> <code>ping</code></td></tr>
   </table>
+  <p><b>Security commands:</b> <code>access-list</code> and <code>ip access-group</code> (router); <code>switchport port-security</code>, <code>ip dhcp snooping</code>, <code>interface range</code> (switch); <code>username</code>, <code>crypto key generate rsa</code>, <code>transport input ssh</code>, <code>login local</code>, <code>service password-encryption</code> (both); <code>ssh -l USER HOST</code> (PC). The command reference lists them all.</p>
   <p>On routers and switches you can shorten commands (<code>sh ip int br</code>), press <b>Tab</b> to complete a word, type <b>?</b> to list what can come next, and use the up arrow for earlier commands.</p>
   <h3>Packet steps</h3>
   <p>After a ping, tracert, nslookup, curl, telnet or DHCP renew, open <b>Packet steps</b>. Each row is one frame arriving at one device. Select a row to see every header and what the device decided. <b>Why did it fail?</b> jumps to the place the exchange stopped.</p>
@@ -179,7 +180,7 @@ footer{font-size:12px;color:var(--mute);padding:0 14px 8px}
   <h3>Reference pages</h3>
   <p><a href="lessons/index.html" target="_blank" rel="noopener">All lessons</a> &nbsp; <a href="lessons/commands.html" target="_blank" rel="noopener">Command reference</a> &nbsp; <a href="lessons/ios-map.html" target="_blank" rel="noopener">Q Net to Cisco IOS cheat sheet</a></p>
   <h3>What this simulator does not do</h3>
-  <p>More than one VLAN, NAT, routing protocols, IPv6, wireless, and opening Packet Tracer files. Routers answer a chosen command set; anything else returns an error.</p>
+  <p>More than one VLAN, NAT, stateful firewalls, routing protocols, IPv6, wireless, and opening Packet Tracer files. Routers answer a chosen command set; anything else returns an error.</p>
   <h3>Instructors</h3>
   <p><b>Check a result code:</b></p>
   <div class="row"><input type="text" id="vName" placeholder="Student name as entered" aria-label="Student name" style="max-width:240px"><input type="text" id="vCode" placeholder="Result code" aria-label="Result code" style="max-width:180px"><button id="vGo">Check</button></div>
@@ -234,6 +235,9 @@ var QE = (function () {
     if (d.type === 'switch' && !d.svi) d.svi = { name: 'Vlan1', mac: d.ifs[0].mac.replace(/^02:51:4e/, '02:51:4f'), ip: '', mask: '', shut: true, desc: '' };
     if (d.type === 'router' && !d.dhcpd) d.dhcpd = { pools: [], excl: [], leases: {} };
     if ((d.type === 'router' || d.type === 'switch') && !d.sec) d.sec = { secret: '', con: '', vty: '', conLogin: false, vtyLogin: false, banner: '' };
+    if (d.sec) { var sc = d.sec; sc.users = sc.users || {}; sc.domain = sc.domain || ''; sc.keys = sc.keys || 0; sc.transport = sc.transport || 'all'; sc.loginLocal = !!sc.loginLocal; sc.enc = !!sc.enc; sc.minlen = sc.minlen || 0; }
+    if (d.type === 'router' && !d.acl) d.acl = {};
+    if (d.type === 'switch' && !d.snoop) d.snoop = { on: false, vlan: false, drops: 0 };
     return d;
   }
   function mac(net) { var n = net.macSeq++; var h = ('000000' + n.toString(16)).slice(-6); return '02:51:4e:' + h.slice(0, 2) + ':' + h.slice(2, 4) + ':' + h.slice(4, 6); }
@@ -260,7 +264,7 @@ var QE = (function () {
   function removeLink(net, id) { net.links = net.links.filter(function (l) { return l.id !== id; }); }
   function removeDev(net, id) { net.links = net.links.filter(function (l) { return l.a.d !== id && l.b.d !== id; }); net.devs = net.devs.filter(function (d) { return d.id !== id; }); }
   function l3(d) { return d.type === 'switch' ? [d.svi] : (d.type === 'hub' ? [] : d.ifs); }
-  function ifUp(net, d, f) { if (f.shut) return false; if (f.name === 'Vlan1') return d.ifs.some(function (x) { return ifUp(net, d, x); }); var p = peer(net, d, f); return !!p && !p.ifc.shut; }
+  function ifUp(net, d, f) { if (f.shut || f.errdis) return false; if (f.name === 'Vlan1') return d.ifs.some(function (x) { return ifUp(net, d, x); }); var p = peer(net, d, f); return !!p && !p.ifc.shut && !p.ifc.errdis; }
 
   /* ---- trace ---- */
   function note(net, t) { if (net.cur) net.cur.notes.push(t); }
@@ -270,7 +274,7 @@ var QE = (function () {
     var p = f.ip, t;
     if (p.icmp) t = { 'echo-request': 'ICMP echo request', 'echo-reply': 'ICMP echo reply', 'ttl-exceeded': 'ICMP time exceeded', 'unreachable': 'ICMP destination unreachable' }[p.icmp.type];
     else if (p.udp) { var a = p.udp.app; t = a.proto === 'DHCP' ? 'DHCP ' + a.type : (a.a === undefined ? 'DNS query for ' + a.q : 'DNS answer for ' + a.q); }
-    else t = 'TCP ' + p.tcp.flags.replace(/,/g, ', ') + (p.tcp.data ? ' with ' + (p.tcp.sport === 80 ? 'HTTP response' : 'HTTP request') : '') + ' (port ' + p.tcp.sport + ' to ' + p.tcp.dport + ')';
+    else t = 'TCP ' + p.tcp.flags.replace(/,/g, ', ') + (p.tcp.data ? ' with ' + (p.tcp.sport === 80 ? 'HTTP response' : p.tcp.dport === 80 ? 'HTTP request' : (p.tcp.enc ? 'SSH data (encrypted)' : 'Telnet data (readable)')) : '') + ' (port ' + p.tcp.sport + ' to ' + p.tcp.dport + ')';
     return t + ', ' + p.src + ' to ' + p.dst;
   }
 
@@ -308,6 +312,17 @@ var QE = (function () {
       hs.forEach(function (x) { tx(net, d, x, fr); }); return;
     }
     if (d.type === 'switch') {
+      var ps = f.ps;
+      if (ps && ps.on && ps.macs.indexOf(fr.src) < 0) {
+        if (ps.macs.length < ps.max) { ps.macs.push(fr.src); note(net, 'Port security on ' + shortIf(f.name) + ': ' + fr.src + ' is now an allowed address (' + ps.macs.length + ' of ' + ps.max + ').'); }
+        else {
+          ps.count = (ps.count || 0) + 1; ps.last = fr.src;
+          if (ps.viol === 'shutdown') { f.errdis = true; note(net, 'Port security violation on ' + shortIf(f.name) + ': source MAC ' + fr.src + ' is not allowed and the port already has its maximum of ' + ps.max + '. The frame is dropped and the port is shut down (err-disabled).'); }
+          else note(net, 'Port security violation on ' + shortIf(f.name) + ': source MAC ' + fr.src + ' is not allowed. The frame is dropped' + (ps.viol === 'restrict' ? ' and the violation is counted.' : '.'));
+          return;
+        }
+      }
+      if (d.snoop.on && d.snoop.vlan && fr.type === 'IPv4' && fr.ip.udp && fr.ip.udp.sport === 67 && !f.trust) { d.snoop.drops = (d.snoop.drops || 0) + 1; note(net, 'DHCP snooping: a DHCP server message (' + fr.ip.udp.app.type + ') arrived on ' + shortIf(f.name) + ', which is not a trusted port. Only trusted ports may lead to a DHCP server, so the frame is dropped.'); return; }
       if (d.mact[fr.src] !== f.name) { d.mact[fr.src] = f.name; note(net, 'Learned: source MAC ' + fr.src + ' is on port ' + shortIf(f.name) + '. Added to the MAC address table.'); }
       var sv = d.svi, live = sv.ip && !sv.shut;
       if (live && fr.dst === sv.mac) { note(net, 'Destination MAC is the switch\'s own management interface (Vlan1), so the switch itself handles this frame.'); hostRx(net, d, sv, fr); return; }
@@ -337,6 +352,7 @@ var QE = (function () {
       return;
     }
     var p = fr.ip, bcast = p.dst === '255.255.255.255';
+    if (d.type === 'router' && !aclOk(net, d, f, 'in', p)) { icmpErr(net, d, f, p, 'unreachable'); return; }
     var mine = bcast || (p.udp && p.udp.dport === 68 && d.dhcp && fr.dst === f.mac) || l3(d).some(function (x) { return x.ip && x.ip === p.dst && (d.type !== 'router' || ifUp(net, d, x)); });
     if (mine) {
       if (p.udp) { udpRx(net, d, f, p); return; }
@@ -354,6 +370,7 @@ var QE = (function () {
     var r = lookup(net, d, p.dst);
     if (!r) { note(net, 'No entry in the routing table matches ' + p.dst + '. Packet dropped' + (p.icmp ? ', and a Destination Unreachable message goes back to ' + p.src + '.' : '.')); icmpErr(net, d, f, p, 'unreachable'); return; }
     var p2 = JSON.parse(JSON.stringify(p)); p2.ttl = p.ttl - 1;
+    if (!aclOk(net, d, r.ifc, 'out', p)) { icmpErr(net, d, f, p, 'unreachable'); return; }
     note(net, 'Routing table match for ' + p.dst + ': ' + r.text + '. TTL lowered from ' + p.ttl + ' to ' + p2.ttl + '. A new frame is built for the next link.');
     l2send(net, d, r.ifc, r.nh, p2, true);
   }
@@ -374,6 +391,7 @@ var QE = (function () {
     var u = p.udp, a = u.app;
     if (a.proto === 'DHCP') {
       if (u.dport === 67) {
+        if (a.server && a.server !== f.ip) { note(net, 'This DHCP Request accepts an offer from another server (' + a.server + '). Ignored.'); return; }
         var pl = poolFor(d, f);
         if (!pl) { note(net, d.type === 'router' ? 'This router has no DHCP pool for the network on ' + shortIf(f.name) + '. Ignored.' : 'This device is not a DHCP server. Ignored.'); return; }
         var ip = lease(d, f, pl, a.chaddr);
@@ -388,7 +406,7 @@ var QE = (function () {
         var e = d.ifs[0];
         if (a.type === 'OFFER' && d.dhcpS === 'discover') {
           d.dhcpS = 'request'; note(net, 'Offer received: ' + a.yiaddr + ' from server ' + a.server + '. The PC asks for it with a DHCP Request (still a broadcast, so any other DHCP server knows which offer was chosen).');
-          tx(net, d, e, { src: e.mac, dst: BC, type: 'IPv4', ip: { src: '0.0.0.0', dst: '255.255.255.255', ttl: 128, udp: { sport: 68, dport: 67, app: { proto: 'DHCP', type: 'REQUEST', chaddr: e.mac, yiaddr: a.yiaddr } } } });
+          tx(net, d, e, { src: e.mac, dst: BC, type: 'IPv4', ip: { src: '0.0.0.0', dst: '255.255.255.255', ttl: 128, udp: { sport: 68, dport: 67, app: { proto: 'DHCP', type: 'REQUEST', chaddr: e.mac, yiaddr: a.yiaddr, server: a.server } } } });
         } else if (a.type === 'ACK' && d.dhcpS === 'request') {
           d.dhcpS = 'bound'; e.ip = a.yiaddr; e.mask = a.mask; d.gw = a.router; d.dns = a.dns; d.arp = {};
           note(net, 'Acknowledged. The PC now uses address ' + a.yiaddr + ', mask ' + a.mask + (a.router ? ', default gateway ' + a.router : ', no default gateway') + (a.dns ? ', DNS server ' + a.dns : '') + '.');
@@ -408,20 +426,44 @@ var QE = (function () {
     note(net, 'No program is listening on UDP port ' + u.dport + '. Ignored.');
   }
   /* ---- TCP ---- */
-  function listening(d, port) { if (d.type === 'server') return d.svc.http && port === 80; if (d.type === 'router' || d.type === 'switch') return port === 23 && !!d.sec.vty; return false; }
-  function tcpOut(net, d, p, flags, data) {
+  function listening(d, port) {
+    if (d.type === 'server') return d.svc.http && port === 80;
+    if (d.type !== 'router' && d.type !== 'switch') return false;
+    var s = d.sec, users = Object.keys(s.users).length > 0;
+    if (port === 23) return (s.transport === 'all' || s.transport === 'telnet') && (s.loginLocal ? users : !!s.vty);
+    if (port === 22) return (s.transport === 'all' || s.transport === 'ssh') && !!s.keys && s.loginLocal && users;
+    return false;
+  }
+  function scramble(t) { var h = 2166136261, o = ''; for (var i = 0; i < 28; i++) { h ^= t.charCodeAt(i % t.length) + i; h = Math.imul(h, 16777619) >>> 0; o += ('0' + (h & 255).toString(16)).slice(-2) + (i % 4 === 3 ? ' ' : ''); } return o.trim(); }
+  function aclMatch(e, p) {
+    var m = function (spec, ip) { if (!spec) return true; var w = (~spec[1]) >>> 0; return ((ip2n(ip) & w) >>> 0) === ((spec[0] & w) >>> 0); };
+    if (!m(e.src, p.src)) return false;
+    if (e.std) return true;
+    if (e.proto === 'icmp' && !p.icmp) return false; if (e.proto === 'tcp' && !p.tcp) return false; if (e.proto === 'udp' && !p.udp) return false;
+    if (!m(e.dst, p.dst)) return false;
+    if (e.port && (p.tcp || p.udp).dport !== e.port) return false;
+    if (e.est && !/ACK|RST/.test(p.tcp.flags)) return false;
+    if (e.itype && p.icmp.type !== e.itype) return false;
+    return true;
+  }
+  function aclOk(net, d, f, dir, p) {
+    var nm = f.acl && f.acl[dir]; if (!nm) return true; var list = d.acl[nm]; if (!list || !list.length) return true;
+    for (var i = 0; i < list.length; i++) if (aclMatch(list[i], p)) { list[i].hits = (list[i].hits || 0) + 1; var ok = list[i].act === 'permit'; note(net, 'Access list ' + nm + ' (' + (dir === 'in' ? 'inbound' : 'outbound') + ' on ' + shortIf(f.name) + '): line ' + (i + 1) + ' matches, "' + list[i].text + '". The packet is ' + (ok ? 'permitted.' : 'denied and dropped.')); return ok; }
+    d.aclDeny = (d.aclDeny || 0) + 1; note(net, 'Access list ' + nm + ' (' + (dir === 'in' ? 'inbound' : 'outbound') + ' on ' + shortIf(f.name) + '): no line matches. Every access list ends with an unwritten "deny any", so the packet is denied and dropped.'); return false;
+  }
+  function tcpOut(net, d, p, flags, data, plain) {
     var t = p.tcp, ack = t.seq + (t.len ? t.len : (/SYN|FIN/.test(t.flags) ? 1 : 0));
-    ipSend(net, d, { src: p.dst, dst: p.src, ttl: ttl0(d), tcp: { sport: t.dport, dport: t.sport, flags: flags, seq: t.ack, ack: ack, len: data ? data.length : 0, data: data || '' } });
+    ipSend(net, d, { src: p.dst, dst: p.src, ttl: ttl0(d), tcp: { sport: t.dport, dport: t.sport, flags: flags, seq: t.ack, ack: ack, len: data ? data.length : 0, data: data || '', plain: plain || '', enc: !!plain } });
   }
   function tcpRx(net, d, f, p) {
     var t = p.tcp, c = d.conn;
     if (c && t.dport === c.sport && p.src === c.dst) {
       if (t.flags === 'SYN,ACK' && c.state === 'syn') {
         c.state = 'est'; note(net, 'SYN-ACK received: the server accepts the connection. The PC completes the three-way handshake with an ACK.'); tcpOut(net, d, p, 'ACK');
-        if (c.req) { c.state = 'wait'; note(net, 'The connection is open, so the request can be sent: ' + c.req.split('\n')[0]); ipSend(net, d, { src: p.dst, dst: p.src, ttl: 128, tcp: { sport: c.sport, dport: c.dport, flags: 'PSH,ACK', seq: 1, ack: 1, len: c.req.length, data: c.req } }); }
+        if (c.req) { c.state = 'wait'; note(net, c.cred ? (c.dport === 22 ? 'The connection is open. SSH agrees on encryption keys first, so the login name and password travel encrypted.' : 'The connection is open. Telnet sends the login exactly as typed, with no encryption.') : 'The connection is open, so the request can be sent: ' + c.req.split('\n')[0]); ipSend(net, d, { src: p.dst, dst: p.src, ttl: 128, tcp: { sport: c.sport, dport: c.dport, flags: 'PSH,ACK', seq: 1, ack: 1, len: c.req.length, data: c.cred && c.dport === 22 ? scramble(c.req) : c.req, cred: c.cred || null, enc: !!(c.cred && c.dport === 22) } }); }
         else { c.state = 'fin'; note(net, 'Nothing more to send, so the PC closes the connection with FIN.'); ipSend(net, d, { src: p.dst, dst: p.src, ttl: 128, tcp: { sport: c.sport, dport: c.dport, flags: 'FIN,ACK', seq: 1, ack: 1, len: 0, data: '' } }); }
       } else if (/RST/.test(t.flags)) { c.state = 'refused'; note(net, 'RST received: nothing is listening on port ' + c.dport + ', so the connection is refused.'); }
-      else if (t.flags === 'PSH,ACK' && c.state === 'wait') { c.resp = t.data; c.state = 'fin'; note(net, 'Response received (' + t.data.split('\n')[0] + '). The PC acknowledges it and closes the connection with FIN.'); tcpOut(net, d, p, 'FIN,ACK'); }
+      else if (t.flags === 'PSH,ACK' && c.state === 'wait') { c.resp = t.plain || t.data; c.state = 'fin'; note(net, 'Response received (' + (t.plain ? 'decrypted: ' + t.plain : t.data.split('\n')[0]) + '). The PC acknowledges it and closes the connection with FIN.'); tcpOut(net, d, p, 'FIN,ACK'); }
       else if (t.flags === 'FIN,ACK' && c.state === 'fin') { c.state = 'closed'; note(net, 'The server closed its side too. A final ACK ends the connection.'); tcpOut(net, d, p, 'ACK'); }
       return;
     }
@@ -431,6 +473,11 @@ var QE = (function () {
     } else if (t.flags === 'ACK') note(net, t.seq <= 1 ? 'ACK received. The three-way handshake is complete and the connection is open.' : 'Final ACK received. The connection is fully closed.');
     else if (t.flags === 'PSH,ACK') {
       if (d.type === 'server' && t.dport === 80) { var body = 'HTTP/1.1 200 OK\n\n' + d.svc.page; note(net, 'Web service: received "' + t.data.split('\n')[0] + '". Sent the page back with status 200 OK.'); tcpOut(net, d, p, 'PSH,ACK', body); }
+      else if ((t.dport === 23 || t.dport === 22) && d.sec && t.cred) {
+        var s = d.sec, good = s.loginLocal ? (s.users[t.cred.user] !== undefined && s.users[t.cred.user] === t.cred.pw) : (t.dport === 23 && t.cred.pw === s.vty), msg = good ? 'Login accepted by ' + d.name : 'Login rejected by ' + d.name;
+        note(net, (t.dport === 22 ? 'SSH service: the login arrived encrypted and was decrypted here. ' : 'Telnet service: the login arrived as readable text. ') + (good ? 'The name and password are correct.' : 'The name or password is wrong.'));
+        if (t.dport === 22) tcpOut(net, d, p, 'PSH,ACK', scramble(msg), msg); else tcpOut(net, d, p, 'PSH,ACK', msg);
+      }
       else note(net, 'Data received on port ' + t.dport + '.');
     } else if (t.flags === 'FIN,ACK') { note(net, 'The client is closing the connection. The server closes its side as well (FIN, ACK).'); tcpOut(net, d, p, 'FIN,ACK'); }
   }
@@ -540,9 +587,9 @@ var QE = (function () {
     }
     return { timeout: true };
   }
-  function tcpConnect(net, d, dst, port, req, keep) {
+  function tcpConnect(net, d, dst, port, req, keep, cred) {
     if (!keep) { net.trace = []; net.storm = false; }
-    var sport = 49152 + (net.pingId++ % 1000); d.conn = { dst: dst, dport: port, sport: sport, state: 'syn', req: req || '', resp: null };
+    var sport = 49152 + (net.pingId++ % 1000); d.conn = { dst: dst, dport: port, sport: sport, state: 'syn', req: req || '', resp: null, cred: cred || null };
     for (var k = 1; k <= 3 && d.conn.state === 'syn'; k++) {
       net.grp = 'TCP connection to ' + dst + ' port ' + port + (k > 1 ? ' (SYN sent again, try ' + k + ')' : '');
       origin(net, d, d.name + ' opens a TCP connection to ' + dst + ' port ' + port);
@@ -561,7 +608,7 @@ var QE = (function () {
     return hit >= 0 ? hit : tr.length - 1;
   }
   function toJSON(net) {
-    return { v: 2, seq: net.seq, macSeq: net.macSeq, links: net.links, notes: net.notes || [], devs: net.devs.map(function (d) { return { id: d.id, key: d.key, type: d.type, name: d.name, x: d.x, y: d.y, gw: d.gw, dns: d.dns, dhcp: d.dhcp, dhcpS: d.dhcpS, svc: d.svc, svi: d.svi, dhcpd: d.dhcpd, sec: d.sec, arp: d.arp, mact: d.mact, routes: d.routes, ifs: d.ifs, hist: d.hist.slice(-300), term: d.term.slice(-300) }; }) };
+    return { v: 2, seq: net.seq, macSeq: net.macSeq, links: net.links, notes: net.notes || [], devs: net.devs.map(function (d) { return { id: d.id, key: d.key, type: d.type, name: d.name, x: d.x, y: d.y, gw: d.gw, dns: d.dns, dhcp: d.dhcp, dhcpS: d.dhcpS, svc: d.svc, acl: d.acl, snoop: d.snoop, svi: d.svi, dhcpd: d.dhcpd, sec: d.sec, arp: d.arp, mact: d.mact, routes: d.routes, ifs: d.ifs, hist: d.hist.slice(-300), term: d.term.slice(-300) }; }) };
   }
   function fromJSON(o) {
     var net = newNet(); o = JSON.parse(JSON.stringify(o));
@@ -570,7 +617,7 @@ var QE = (function () {
     return net;
   }
   function clone(net) { return fromJSON(toJSON(net)); }
-  return { BC: BC, ip2n: ip2n, n2ip: n2ip, maskLen: maskLen, len2mask: len2mask, netOf: netOf, sameNet: sameNet, hostErr: hostErr, shortIf: shortIf, newNet: newNet, addDev: addDev, dev: dev, ifc: ifc, linkOf: linkOf, peer: peer, freeIfs: freeIfs, connect: connect, removeLink: removeLink, removeDev: removeDev, ifUp: ifUp, routes: routes, lookup: lookup, ping: ping, tracert: tracert, dhcpRenew: dhcpRenew, resolve: resolve, tcpConnect: tcpConnect, failStep: failStep, l3: l3, listening: listening, poolFor: poolFor, toJSON: toJSON, fromJSON: fromJSON, clone: clone, fsum: fsum };
+  return { owner: function (net, ip) { return net.devs.filter(function (x) { return l3(x).some(function (f) { return f.ip === ip; }); })[0] || null; }, BC: BC, ip2n: ip2n, n2ip: n2ip, maskLen: maskLen, len2mask: len2mask, netOf: netOf, sameNet: sameNet, hostErr: hostErr, shortIf: shortIf, newNet: newNet, addDev: addDev, dev: dev, ifc: ifc, linkOf: linkOf, peer: peer, freeIfs: freeIfs, connect: connect, removeLink: removeLink, removeDev: removeDev, ifUp: ifUp, routes: routes, lookup: lookup, ping: ping, tracert: tracert, dhcpRenew: dhcpRenew, resolve: resolve, tcpConnect: tcpConnect, failStep: failStep, l3: l3, listening: listening, poolFor: poolFor, toJSON: toJSON, fromJSON: fromJSON, clone: clone, fsum: fsum };
 })();
 
 /* Q Net command lines: a Windows-style prompt for PCs and an IOS-style CLI for routers and switches. */
@@ -596,9 +643,19 @@ var QC = (function (E) {
     if (d.ifs[0].ip !== ip || d.ifs[0].mask !== mask) d.arp = {};
     d.ifs[0].ip = ip; d.ifs[0].mask = mask; d.gw = gw; d.dns = dns; return null;
   }
-  var PCHELP = 'Commands on a PC:\n  ipconfig              show the IP address, mask and gateway\n  ipconfig /all         also show the MAC (physical) address\n  ipconfig IP MASK [GW] set a static address, e.g. ipconfig 192.168.1.10 255.255.255.0 192.168.1.1\n  ipconfig /renew       ask a DHCP server for an address (/release gives it back)\n  ping TARGET           send 4 echo requests to an IP address or a name\n  tracert TARGET        list the routers on the way\n  nslookup NAME         ask the DNS server for the address of a name\n  curl NAME-OR-IP       fetch a web page (TCP port 80)\n  telnet IP PORT        test whether a TCP port answers\n  netstat -a            list the TCP ports this device is listening on\n  arp -a                show the ARP table (IP to MAC)\n  arp -d                clear the ARP table\n  cls                   clear this window';
+  var PCHELP = 'Commands on a PC:\n  ipconfig              show the IP address, mask and gateway\n  ipconfig /all         also show the MAC (physical) address\n  ipconfig IP MASK [GW] set a static address, e.g. ipconfig 192.168.1.10 255.255.255.0 192.168.1.1\n  ssh -l USER HOST      log in to a router or switch over SSH (encrypted)\n  ipconfig /renew       ask a DHCP server for an address (/release gives it back)\n  ping TARGET           send 4 echo requests to an IP address or a name\n  tracert TARGET        list the routers on the way\n  nslookup NAME         ask the DNS server for the address of a name\n  curl NAME-OR-IP       fetch a web page (TCP port 80)\n  telnet IP PORT        test whether a TCP port answers\n  netstat -a            list the TCP ports this device is listening on\n  arp -a                show the ARP table (IP to MAC)\n  arp -d                clear the ARP table\n  cls                   clear this window';
   function pcExec(net, d, line) {
     var t = line.trim().split(/\s+/), c = (t[0] || '').toLowerCase(), f = d.ifs[0];
+    if (d.cw) {
+      var w = d.cw;
+      if (w.stage === 'user') { w.user = line.trim(); w.stage = 'pw'; return ''; }
+      d.cw = null; var tel = w.kind === 'telnet', cred = { user: w.user, pw: line }, rq = tel ? (w.user ? 'Username: ' + w.user + '\n' : '') + 'Password: ' + line : 'login ' + w.user + ' ' + line;
+      var cz = E.tcpConnect(net, d, w.ip, tel ? 23 : 22, rq, false, cred);
+      if (cz.st === 'refused') return tel ? 'Could not open connection to the host, on port 23: Connection refused' : 'ssh: connect to host ' + w.ip + ' port 22: Connection refused';
+      if (cz.st !== 'ok' || !cz.resp) return tel ? 'Could not open connection to the host, on port 23: Connect failed (timed out)' : 'ssh: connect to host ' + w.ip + ' port 22: Connection timed out';
+      if (/accepted/.test(cz.resp)) return cz.resp + '.\n(Q Net does not open a remote session. Open Packet steps and select the segment that carried the login: ' + (tel ? 'with Telnet the password is readable by every device that receives the frame.)' : 'with SSH it is encrypted.)');
+      return tel ? '% Login invalid' : 'Permission denied, please try again.';
+    }
     if (!c) return '';
     if (c === 'help' || c === '?') return PCHELP;
     if (c === 'cls' || c === 'clear') return '\f';
@@ -632,6 +689,19 @@ var QC = (function (E) {
       var ls = []; [23, 25, 53, 80, 443].forEach(function (pn) { if (E.listening(d, pn)) ls.push('  TCP    0.0.0.0:' + pad(pn, 16) + '0.0.0.0:0              LISTENING'); });
       if (d.type === 'server' && d.svc.dns) ls.push('  UDP    0.0.0.0:53              *:*');
       return '\nActive Connections\n\n  Proto  Local Address          Foreign Address        State\n' + (ls.length ? ls.join('\n') : '  (nothing is listening on this device)') + '\n';
+    }
+    if (c === 'ssh') {
+      var su = '', sh = '';
+      if (t[1] === '-l' && t[2] && t[3]) { su = t[2]; sh = t[3]; } else if (t[1] && t[1].indexOf('@') > 0) { su = t[1].split('@')[0]; sh = t[1].split('@')[1]; } else return 'Usage: ssh -l USER HOST   (or: ssh USER@HOST)';
+      var sr = E.resolve(net, d, sh); if (!sr.ip) return 'ssh: Could not resolve hostname ' + sh;
+      var sd = E.owner(net, sr.ip);
+      if (sd && sd.sec && E.listening(sd, 22)) { d.cw = { kind: 'ssh', ip: sr.ip, stage: 'pw', user: su }; return ''; }
+      var sc = E.tcpConnect(net, d, sr.ip, 22, '');
+      return 'ssh: connect to host ' + sh + ' port 22: ' + (sc.st === 'refused' ? 'Connection refused' : (sc.st === 'ok' ? 'Connection closed by remote host' : 'Connection timed out')) + (sd && sd.sec && sc.st === 'refused' ? '\n(Q Net hint: SSH on a router or switch needs a domain name, a user, RSA keys, and "login local" on the vty lines.)' : '');
+    }
+    if (c === 'telnet' && t[1] && (!t[2] || t[2] === '23') && E.ip2n(t[1]) !== null) {
+      var td = E.owner(net, t[1]);
+      if (td && td.sec && E.listening(td, 23)) { d.cw = { kind: 'telnet', ip: t[1], stage: td.sec.loginLocal ? 'user' : 'pw', user: '' }; return 'Trying ' + t[1] + ' ...\n\nUser Access Verification\n'; }
     }
     if (c === 'telnet' || c === 'curl') {
       var host = (t[1] || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, ''); if (!host) return 'Usage: ' + (c === 'curl' ? 'curl NAME-OR-IP' : 'telnet IP PORT');
@@ -695,9 +765,9 @@ var QC = (function (E) {
   }
   function st(d) { if (!d.cli) d.cli = { mode: 'user', ifc: '' }; return d.cli; }
   function prompt(d) {
-    if (d.type === 'pc' || d.type === 'server') return 'C:\\>';
+    if (d.type === 'pc' || d.type === 'server') return d.cw ? (d.cw.stage === 'user' ? 'Username: ' : 'Password: ') : 'C:\\>';
     if (d.type === 'hub') return '';
-    var s = st(d); if (s.await) return 'Password: '; return d.name + PROMPT[s.mode];
+    var s = st(d); if (s.await) return 'Password: '; return d.name + (s.mode === 'config-if' && s.range ? '(config-if-range)#' : PROMPT[s.mode]);
   }
   function avail(d, mode) { return C.filter(function (c) { return c.modes.indexOf(mode) >= 0 && c.types.indexOf(d.type) >= 0; }); }
   function toks(line) { return line.trim().replace(/\b([a-z]+)\s+(\d+\/\d+)\b/ig, function (m, a, b) { return /^(g|f|e)/i.test(a) && a.length <= 15 && !/^(end|exit|enable)$/i.test(a) ? a + b : m; }).split(/\s+/).filter(Boolean); }
@@ -734,14 +804,20 @@ var QC = (function (E) {
     avail(d, s.mode).forEach(function (c) { for (var i = 0; i < tk.length; i++) { if (i >= c.pat.length || !okTok(c.pat[i], tk[i], d)) return; } var nx = c.pat[tk.length]; if (nx && nx.charAt(0) !== '<' && nx.indexOf(pre) === 0) set[nx] = 1; });
     var ks = Object.keys(set); return ks.length === 1 ? tk.concat([ks[0]]).join(' ') + ' ' : line;
   }
-  var KW = { dhcp: 'DHCP server', pool: 'Address pool', line: 'Configure a terminal line', enable: 'Privileged-mode password', banner: 'Login banner', debug: 'Debugging', vlan: 'VLAN information', show: 'Show running system information', ip: 'IP information and configuration', no: 'Negate a command or set its defaults', configure: 'Enter configuration mode', mac: 'MAC configuration', clear: 'Reset functions', copy: 'Copy from one file to another', write: 'Write running configuration', 'interface': 'Interface status and configuration', interfaces: 'Interface status and configuration', route: 'Static routes', address: 'Set the IP address', 'address-table': 'MAC forwarding table', 'running-config': 'Current operating configuration' };
+  var KW = { 'access-list': 'Add an access list line', 'access-group': 'Apply an access list to this interface', switchport: 'Switch port settings', 'port-security': 'Port security', crypto: 'Encryption keys', username: 'Local users', service: 'Device services', security: 'Password rules', transport: 'Remote-access protocols', snooping: 'DHCP snooping', range: 'Several ports at once', dhcp: 'DHCP server', pool: 'Address pool', line: 'Configure a terminal line', enable: 'Privileged-mode password', banner: 'Login banner', debug: 'Debugging', vlan: 'VLAN information', show: 'Show running system information', ip: 'IP information and configuration', no: 'Negate a command or set its defaults', configure: 'Enter configuration mode', mac: 'MAC configuration', clear: 'Reset functions', copy: 'Copy from one file to another', write: 'Write running configuration', 'interface': 'Interface status and configuration', interfaces: 'Interface status and configuration', route: 'Static routes', address: 'Set the IP address', 'address-table': 'MAC forwarding table', 'running-config': 'Current operating configuration' };
   function iosExec(net, d, line) {
     var s = st(d), tk = toks(line);
     if (s.await) { s.await = ''; if (line === d.sec.secret) { s.mode = 'priv'; return ''; } return '% Access denied'; }
     if (!tk.length) return '';
     if (/\?\s*$/.test(line)) return help(d, line);
     var m = match(d, s.mode, tk);
-    if (m.full.length === 1) return m.full[0].run(net, d, s, tk) || '';
+    if (m.full.length === 1) {
+      var cm = m.full[0];
+      if (s.mode === 'config-if' && s.range && !/^(exit|end|do|interface)$/.test(cm.pat[0])) { var outs = []; s.range.forEach(function (nm) { s.ifc = nm; var o1 = cm.run(net, d, s, tk); if (o1 && outs.indexOf(o1) < 0) outs.push(o1); }); return outs.join('\n'); }
+      if (/^(exit|end|interface)$/.test(cm.pat[0])) s.range = null;
+      return cm.run(net, d, s, tk) || '';
+    }
+    if (!m.full.length && /^(config-|dhcp-)/.test(s.mode)) { var mg = match(d, 'config', tk); if (mg.full.length === 1) { s.mode = 'config'; s.range = null; return mg.full[0].run(net, d, s, tk) || ''; } }
     if (m.full.length > 1) return '% Ambiguous command: "' + line.trim() + '"';
     if (m.partial) return '% Incomplete command.';
     var hint = '';
@@ -755,7 +831,7 @@ var QC = (function (E) {
     var pos = tk.slice(0, m.bad).join(' ').length + (m.bad ? 1 : 0);
     return new Array(prompt(d).length + pos + 1).join(' ') + '^\n% Invalid input detected at \'^\' marker.' + hint;
   }
-  function ifStatus(net, d, f) { if (f.shut) return ['administratively down', 'down']; return E.ifUp(net, d, f) ? ['up', 'up'] : ['down', 'down']; }
+  function ifStatus(net, d, f) { if (f.shut) return ['administratively down', 'down']; if (f.errdis) return ['down (err-disabled)', 'down']; return E.ifUp(net, d, f) ? ['up', 'up'] : ['down', 'down']; }
   function showIpIntBrief(net, d) {
     return pad('Interface', 23) + pad('IP-Address', 16) + 'OK? Method Status                Protocol\n' + d.ifs.concat(d.svi ? [d.svi] : []).map(function (f) { var x = ifStatus(net, d, f); return pad(f.name, 23) + pad(f.ip || 'unassigned', 16) + 'YES ' + pad(f.ip ? 'manual' : 'unset', 7) + pad(x[0], 22) + x[1]; }).join('\n');
   }
@@ -780,16 +856,18 @@ var QC = (function (E) {
     return '          Mac Address Table\n-------------------------------------------\n\nVlan    Mac Address       Type        Ports\n----    -----------       --------    -----\n' + ks.map(function (k) { return '   1    ' + ciscoMac(k) + '    DYNAMIC     ' + E.shortIf(d.mact[k]); }).join('\n') + (ks.length ? '' : '(empty: the switch has not seen any frames yet)');
   }
   function showRun(net, d) {
-    var o = 'Building configuration...\n\nCurrent configuration:\n!\nhostname ' + d.name + '\n!\n' + (d.sec.secret ? 'enable secret 5 (hidden)\n!\n' : '');
+    var o = 'Building configuration...\n\nCurrent configuration:\n!\nhostname ' + d.name + '\n!\n' + (d.sec.enc ? 'service password-encryption\n' : '') + (d.sec.minlen ? 'security passwords min-length ' + d.sec.minlen + '\n' : '') + (d.sec.secret ? 'enable secret 5 (hidden)\n' : '') + Object.keys(d.sec.users).map(function (u) { return 'username ' + u + ' secret 5 (hidden)\n'; }).join('') + (d.sec.domain ? 'ip domain-name ' + d.sec.domain + '\n' : '') + (d.sec.v2 ? 'ip ssh version 2\n' : '') + (d.snoop && d.snoop.on ? 'ip dhcp snooping\n' : '') + (d.snoop && d.snoop.vlan ? 'ip dhcp snooping vlan 1\n' : '') + '!\n';
+    var pw = function (x) { return d.sec.enc ? '7 ' + x.split('').map(function (ch, i) { return ('0' + ((ch.charCodeAt(0) ^ (0x64 + i * 7)) & 255).toString(16)).slice(-2).toUpperCase(); }).join('') : x; };
     if (d.dhcpd) { d.dhcpd.excl.forEach(function (e) { o += 'ip dhcp excluded-address ' + e[0] + (e[1] !== e[0] ? ' ' + e[1] : '') + '\n'; }); d.dhcpd.pools.forEach(function (p) { o += 'ip dhcp pool ' + p.name + '\n' + (p.net ? ' network ' + p.net + ' ' + p.mask + '\n' : '') + (p.gw ? ' default-router ' + p.gw + '\n' : '') + (p.dns ? ' dns-server ' + p.dns + '\n' : '') + '!\n'; }); }
     d.ifs.forEach(function (f) {
-      if (d.type === 'switch' && !f.shut && !f.desc) return;
-      o += 'interface ' + f.name + '\n' + (f.desc ? ' description ' + f.desc + '\n' : '') + (d.type === 'router' ? (f.ip ? ' ip address ' + f.ip + ' ' + f.mask + '\n' : ' no ip address\n') : '') + (f.shut ? ' shutdown\n' : '') + '!\n';
+      if (d.type === 'switch' && !f.shut && !f.desc && !f.access && !f.trust && !(f.ps && f.ps.on)) return;
+      o += 'interface ' + f.name + '\n' + (f.desc ? ' description ' + f.desc + '\n' : '') + (d.type === 'router' ? (f.ip ? ' ip address ' + f.ip + ' ' + f.mask + '\n' : ' no ip address\n') : '') + (f.acl && f.acl['in'] ? ' ip access-group ' + f.acl['in'] + ' in\n' : '') + (f.acl && f.acl.out ? ' ip access-group ' + f.acl.out + ' out\n' : '') + (f.access ? ' switchport mode access\n' : '') + (f.ps && f.ps.on ? ' switchport port-security\n' + (f.ps.max !== 1 ? ' switchport port-security maximum ' + f.ps.max + '\n' : '') + (f.ps.viol !== 'shutdown' ? ' switchport port-security violation ' + f.ps.viol + '\n' : '') + (f.ps.sticky ? ' switchport port-security mac-address sticky\n' + f.ps.macs.map(function (m) { return ' switchport port-security mac-address sticky ' + ciscoMac(m) + '\n'; }).join('') : '') : '') + (f.trust ? ' ip dhcp snooping trust\n' : '') + (f.shut ? ' shutdown\n' : '') + '!\n';
     });
     if (d.svi) o += 'interface Vlan1\n' + (d.svi.ip ? ' ip address ' + d.svi.ip + ' ' + d.svi.mask + '\n' : ' no ip address\n') + (d.svi.shut ? ' shutdown\n' : '') + '!\n' + (d.gw ? 'ip default-gateway ' + d.gw + '\n!\n' : '');
     d.routes.forEach(function (r) { o += 'ip route ' + r.net + ' ' + r.mask + ' ' + r.nh + '\n'; });
     o += (d.routes.length ? '!\n' : '') + (d.sec.banner ? 'banner motd ^C' + d.sec.banner + '^C\n!\n' : '');
-    o += 'line con 0\n' + (d.sec.con ? ' password ' + d.sec.con + '\n' : '') + (d.sec.conLogin ? ' login\n' : '') + 'line vty 0 4\n' + (d.sec.vty ? ' password ' + d.sec.vty + '\n' : '') + (d.sec.vtyLogin ? ' login\n' : '') + '!\n';
+    if (d.acl) Object.keys(d.acl).forEach(function (k) { d.acl[k].forEach(function (e) { o += 'access-list ' + k + ' ' + e.text + '\n'; }); if (d.acl[k].length) o += '!\n'; });
+    o += 'line con 0\n' + (d.sec.con ? ' password ' + pw(d.sec.con) + '\n' : '') + (d.sec.conLogin ? ' login\n' : '') + 'line vty 0 4\n' + (d.sec.vty ? ' password ' + pw(d.sec.vty) + '\n' : '') + (d.sec.loginLocal ? ' login local\n' : (d.sec.vtyLogin ? ' login\n' : '')) + (d.sec.transport !== 'all' ? ' transport input ' + d.sec.transport + '\n' : '') + '!\n';
     return o + 'end';
   }
   function showInts(net, d) {
@@ -814,7 +892,7 @@ var QC = (function (E) {
   cmd(SH, 'show ip arp', 'ARP table', function (n, d) { return showArp(n, d); }, 'router');
   cmd(SH, 'show mac address-table', 'MAC forwarding table', function (n, d) { return showMac(n, d); }, 'switch');
   cmd(SH, 'show interfaces', 'Interface status and configuration', function (n, d) { return showInts(n, d); });
-  cmd(SH, 'show interfaces status', 'Port status', function (n, d) { return pad('Port', 10) + pad('Status', 14) + 'Vlan\n' + d.ifs.map(function (f) { return pad(E.shortIf(f.name), 10) + pad(f.shut ? 'disabled' : (E.ifUp(n, d, f) ? 'connected' : 'notconnect'), 14) + '1'; }).join('\n'); }, 'switch');
+  cmd(SH, 'show interfaces status', 'Port status', function (n, d) { return pad('Port', 10) + pad('Status', 14) + 'Vlan\n' + d.ifs.map(function (f) { return pad(E.shortIf(f.name), 10) + pad(f.shut ? 'disabled' : f.errdis ? 'err-disabled' : (E.ifUp(n, d, f) ? 'connected' : 'notconnect'), 14) + '1'; }).join('\n'); }, 'switch');
   cmd(SH, 'show version', 'System hardware and software status', function (n, d) { return 'Q Net simulated ' + d.type + ', ' + d.ifs.length + ' ' + (d.type === 'router' ? 'Gigabit Ethernet' : 'FastEthernet') + ' interfaces.\nThis is a teaching simulator, not a real network operating system.'; });
   cmd('priv', 'show running-config', 'Current operating configuration', function (n, d) { return showRun(n, d); });
   cmd('priv', 'show startup-config', 'Contents of startup configuration', function (n, d) { return showRun(n, d).replace('Building configuration...\n\nCurrent configuration:', 'Startup configuration (Q Net keeps the configuration automatically):'); });
@@ -852,7 +930,7 @@ var QC = (function (E) {
     f.ip = t[2]; f.mask = t[3]; d.arp = {};
   });
   cmd('config-if', 'no ip address', 'Remove the IP address', function (n, d, s) { var f = E.ifc(d, s.ifc); f.ip = ''; f.mask = ''; });
-  cmd('config-if', 'shutdown', 'Shut down the interface', function (n, d, s) { var f = E.ifc(d, s.ifc); if (!f.shut) { f.shut = true; return '%LINK-5-CHANGED: Interface ' + f.name + ', changed state to administratively down'; } });
+  cmd('config-if', 'shutdown', 'Shut down the interface', function (n, d, s) { var f = E.ifc(d, s.ifc); f.errdis = false; if (f.ps && !f.ps.sticky) f.ps.macs = []; if (!f.shut) { f.shut = true; return '%LINK-5-CHANGED: Interface ' + f.name + ', changed state to administratively down'; } });
   cmd('config-if', 'no shutdown', 'Turn the interface on', function (n, d, s) {
     var f = E.ifc(d, s.ifc); if (!f.shut) return; f.shut = false;
     return E.ifUp(n, d, f) ? '%LINK-5-CHANGED: Interface ' + f.name + ', changed state to up\n%LINEPROTO-5-UPDOWN: Line protocol on Interface ' + f.name + ', changed state to up' : '%LINK-5-CHANGED: Interface ' + f.name + ', changed state to down\n(Q Net hint: the interface is on, but stays down until a cable connects it to another active port.)';
@@ -873,15 +951,15 @@ var QC = (function (E) {
   cmd('priv', 'no debug ip icmp', 'Turn ICMP debugging off', function (n, d) { d.dbg = false; return 'ICMP packet debugging is off'; });
   cmd('priv', 'undebug all', 'Turn all debugging off', function (n, d) { d.dbg = false; return 'All possible debugging has been turned off'; });
   cmd(SH, 'telnet <ip>', 'Open a telnet connection', function (n, d, s, t) { var c = E.tcpConnect(n, d, t[1], 23, ''); return 'Trying ' + t[1] + ' ...' + (c.st === 'ok' ? ' Open\n(Q Net closes the connection straight away. This confirms that port 23 answered.)' : (c.st === 'refused' ? '\n% Connection refused by remote host' : '\n% Connection timed out; remote host not responding')); });
-  cmd('config', 'enable secret <word>', 'Set the privileged-mode password', function (n, d, s, t) { d.sec.secret = t[2]; });
+  cmd('config', 'enable secret <word>', 'Set the privileged-mode password', function (n, d, s, t) { return short(d, t[2]) || void (d.sec.secret = t[2]); });
   cmd('config', 'no enable secret', 'Remove the privileged-mode password', function (n, d) { d.sec.secret = ''; });
   cmd('config', 'banner motd <rest>', 'Set the message-of-the-day banner', function (n, d, s, t) { var b = t.slice(2).join(' '), c0 = b.charAt(0); b = b.slice(1); if (b.indexOf(c0) >= 0) b = b.slice(0, b.indexOf(c0)); if (!b) return '% Put the message between two matching characters, for example: banner motd #Authorized access only#'; d.sec.banner = b.slice(0, 120); });
   cmd('config', 'no banner motd', 'Remove the banner', function (n, d) { d.sec.banner = ''; });
   cmd('config', 'line console <word>', 'Configure the console line', function (n, d, s) { s.mode = 'config-line'; s.line = 'con'; });
   cmd('config', 'line vty <word> <word>', 'Configure the remote-access (telnet) lines', function (n, d, s) { s.mode = 'config-line'; s.line = 'vty'; });
-  cmd('config-line', 'password <word>', 'Set the line password', function (n, d, s, t) { d.sec[s.line] = t[1]; });
+  cmd('config-line', 'password <word>', 'Set the line password', function (n, d, s, t) { return short(d, t[1]) || void (d.sec[s.line] = t[1]); });
   cmd('config-line', 'no password', 'Remove the line password', function (n, d, s) { d.sec[s.line] = ''; });
-  cmd('config-line', 'login', 'Require the password at login', function (n, d, s) { d.sec[s.line + 'Login'] = true; if (!d.sec[s.line]) return '% Login disabled on line, until \'password\' is set'; });
+  cmd('config-line', 'login', 'Require the password at login', function (n, d, s) { d.sec[s.line + 'Login'] = true; if (s.line === 'vty') d.sec.loginLocal = false; if (!d.sec[s.line]) return '% Login disabled on line, until \'password\' is set'; });
   cmd('config-line', 'no login', 'Do not require a password', function (n, d, s) { d.sec[s.line + 'Login'] = false; });
   cmd('config', 'ip dhcp pool <word>', 'Create or edit a DHCP address pool', function (n, d, s, t) { var p = d.dhcpd.pools.filter(function (x) { return x.name === t[3]; })[0]; if (!p) { if (d.dhcpd.pools.length >= 6) return '% Q Net allows up to 6 pools.'; p = { name: t[3], net: '', mask: '', gw: '', dns: '' }; d.dhcpd.pools.push(p); } s.mode = 'dhcp-config'; s.pool = t[3]; }, 'router');
   cmd('config', 'no ip dhcp pool <word>', 'Delete a DHCP pool', function (n, d, s, t) { var b = d.dhcpd.pools.length; d.dhcpd.pools = d.dhcpd.pools.filter(function (x) { return x.name !== t[4]; }); if (b === d.dhcpd.pools.length) return '% No pool named ' + t[4]; }, 'router');
@@ -896,11 +974,104 @@ var QC = (function (E) {
   cmd('dhcp-config', 'dns-server <ip>', 'The DNS server given to clients', function (n, d, s, t) { pool(d, s).dns = t[1]; }, 'router');
   cmd('priv', 'clear ip dhcp binding *', 'Forget all DHCP leases', function (n, d) { d.dhcpd.leases = {}; }, 'router');
 
-  function awaiting(d) { return d.type !== 'pc' && d.type !== 'server' && d.type !== 'hub' && !!st(d).await; }
+  function short(d, w) { return d.sec.minlen && w.length < d.sec.minlen ? '% Password too short - must be at least ' + d.sec.minlen + ' characters. Password configuration failed' : ''; }
+  /* ---- security: hardening and SSH ---- */
+  cmd('config', 'service password-encryption', 'Hide line passwords in the configuration', function (n, d) { d.sec.enc = true; });
+  cmd('config', 'no service password-encryption', 'Stop hiding line passwords', function (n, d) { d.sec.enc = false; });
+  cmd('config', 'security passwords min-length <word>', 'Shortest password this device accepts from now on', function (n, d, s, t) { var k = +t[3]; if (!(k >= 1 && k <= 16)) return '% Use a length from 1 to 16.'; d.sec.minlen = k; });
+  cmd('config', 'ip domain-name <word>', 'Set the domain name (needed for SSH keys)', function (n, d, s, t) { d.sec.domain = t[2]; });
+  function user(n, d, s, t) { var w = t[t.length - 1]; if (!/^[A-Za-z][A-Za-z0-9_-]{0,19}$/.test(t[1])) return '% Invalid user name'; return short(d, w) || void (d.sec.users[t[1]] = w); }
+  cmd('config', 'username <word> secret <word>', 'Create a local user', user);
+  cmd('config', 'username <word> password <word>', 'Create a local user (secret is preferred)', user);
+  cmd('config', 'username <word> privilege <word> secret <word>', 'Create a local user with a privilege level', user);
+  cmd('config', 'no username <word>', 'Remove a local user', function (n, d, s, t) { delete d.sec.users[t[2]]; });
+  function keygen(n, d, s, t) {
+    var bits = /^\d+$/.test(t[t.length - 1]) ? +t[t.length - 1] : 2048;
+    if (/^(router|switch)\d*$/i.test(d.name)) return '% Please define a hostname other than ' + d.name + '.';
+    if (!d.sec.domain) return '% Please define a domain-name first.';
+    if (bits < 1024 || bits > 4096) return '% Use a modulus from 1024 to 4096 bits. 2048 is the usual choice.';
+    d.sec.keys = bits; return 'The name for the keys will be: ' + d.name + '.' + d.sec.domain + '\n% Generating ' + bits + ' bit RSA keys, keys will be non-exportable...[OK]\n%SSH-5-ENABLED: SSH has been enabled';
+  }
+  cmd('config', 'crypto key generate rsa', 'Create the RSA key pair that SSH uses', keygen);
+  cmd('config', 'crypto key generate rsa modulus <word>', 'Create RSA keys of a given size', keygen);
+  cmd('config', 'crypto key generate rsa general-keys modulus <word>', 'Create RSA keys of a given size', keygen);
+  cmd('config', 'crypto key zeroize rsa', 'Delete the RSA keys (turns SSH off)', function (n, d) { d.sec.keys = 0; return '% All RSA keys were removed. SSH is disabled.'; });
+  cmd('config', 'ip ssh version <word>', 'Choose the SSH protocol version', function (n, d, s, t) { if (t[3] !== '2' && t[3] !== '1') return '% Use 1 or 2.'; d.sec.v2 = t[3] === '2'; if (!d.sec.keys) return 'Please create RSA keys to enable SSH.'; });
+  cmd('config-line', 'transport input <rest>', 'Which remote-access protocols the lines accept: ssh, telnet, all, none', function (n, d, s, t) { if (s.line !== 'vty') return '% This applies to the vty lines.'; var w = t.slice(2).map(function (x) { return x.toLowerCase(); }).sort().join(' '); var v = { ssh: 'ssh', telnet: 'telnet', all: 'all', none: 'none', 'ssh telnet': 'all' }[w]; if (!v) return '% Use: transport input ssh, telnet, all or none'; d.sec.transport = v; });
+  cmd('config-line', 'login local', 'Check logins against the local user list', function (n, d, s) { if (s.line === 'vty') d.sec.loginLocal = true; else d.sec.conLogin = true; if (!Object.keys(d.sec.users).length) return '(Q Net hint: there are no local users yet. Create one with: username NAME secret PASSWORD)'; });
+  cmd('config-line', 'exec-timeout <rest>', 'Idle time before a session is closed', function () { });
+  cmd(SH, 'show ip ssh', 'SSH server status', function (n, d) { var on = E.listening(d, 22); return 'SSH ' + (d.sec.keys ? 'Enabled - version ' + (d.sec.v2 ? '2.0' : '1.99') : 'Disabled - version 1.99\n%Please create RSA keys to enable SSH.') + '\nAuthentication timeout: 120 secs; Authentication retries: 3' + (d.sec.keys && !on ? '\n(Q Net hint: keys exist, but logins will fail until the vty lines have "login local", a local user exists, and "transport input" allows ssh.)' : ''); });
+  /* ---- security: switch ports ---- */
+  function swp(d, s) { var f = E.ifc(d, s.ifc); if (f.name === 'Vlan1') return null; if (!f.ps) f.ps = { on: false, max: 1, sticky: false, viol: 'shutdown', macs: [], count: 0 }; return f; }
+  var NOVL = '% This command applies to switch ports, not to Vlan1.';
+  cmd('config-if', 'switchport mode access', 'Make this an access port (for one end device)', function (n, d, s) { var f = swp(d, s); if (!f) return NOVL; f.access = true; }, 'switch');
+  cmd('config-if', 'switchport mode trunk', 'Trunk port', function () { return '% Q Net switches support access ports only.'; }, 'switch');
+  cmd('config-if', 'switchport port-security', 'Turn on port security', function (n, d, s) { var f = swp(d, s); if (!f) return NOVL; if (!f.access) return 'Command rejected: ' + f.name + ' is a dynamic port.\n(Q Net hint: port security only works on an access port. Enter switchport mode access first.)'; f.ps.on = true; }, 'switch');
+  cmd('config-if', 'no switchport port-security', 'Turn off port security', function (n, d, s) { var f = swp(d, s); if (!f) return NOVL; f.ps.on = false; f.ps.macs = []; }, 'switch');
+  cmd('config-if', 'switchport port-security maximum <word>', 'How many MAC addresses the port allows', function (n, d, s, t) { var f = swp(d, s), k = +t[3]; if (!f) return NOVL; if (!(k >= 1 && k <= 20)) return '% Use a number from 1 to 20.'; f.ps.max = k; }, 'switch');
+  cmd('config-if', 'switchport port-security mac-address sticky', 'Remember learned addresses in the configuration', function (n, d, s) { var f = swp(d, s); if (!f) return NOVL; f.ps.sticky = true; }, 'switch');
+  cmd('config-if', 'switchport port-security violation <word>', 'What to do on a violation: shutdown, restrict or protect', function (n, d, s, t) { var f = swp(d, s), v = ['shutdown', 'restrict', 'protect'].filter(function (x) { return x.indexOf(t[3].toLowerCase()) === 0; }); if (!f) return NOVL; if (v.length !== 1) return '% Use shutdown, restrict or protect.'; f.ps.viol = v[0]; }, 'switch');
+  cmd(SH, 'show port-security', 'Port security summary', function (n, d) { var rows = d.ifs.filter(function (f) { return f.ps && f.ps.on; }); return 'Secure Port  MaxSecureAddr  CurrentAddr  SecurityViolation  Security Action\n                (Count)       (Count)          (Count)\n---------------------------------------------------------------------------\n' + (rows.length ? rows.map(function (f) { return lpad(E.shortIf(f.name), 11) + lpad(f.ps.max, 15) + lpad(f.ps.macs.length, 13) + lpad(f.ps.count || 0, 19) + lpad(f.ps.viol.charAt(0).toUpperCase() + f.ps.viol.slice(1), 17); }).join('\n') : '(port security is not enabled on any port)'); }, 'switch');
+  cmd(SH, 'show port-security interface <if>', 'Port security details for one port', function (n, d, s, t) { var f = findIf(d, t[3]); if (!f) return '% Invalid interface'; var p = f.ps || { on: false, max: 1, macs: [], viol: 'shutdown', count: 0 }; return 'Port Security              : ' + (p.on ? 'Enabled' : 'Disabled') + '\nPort Status                : ' + (!p.on ? 'Secure-down' : f.errdis ? 'Secure-shutdown' : (E.ifUp(n, d, f) ? 'Secure-up' : 'Secure-down')) + '\nViolation Mode             : ' + p.viol.charAt(0).toUpperCase() + p.viol.slice(1) + '\nMaximum MAC Addresses      : ' + p.max + '\nTotal MAC Addresses        : ' + p.macs.length + '\nSticky MAC Addresses       : ' + (p.sticky ? p.macs.length : 0) + '\nLast Source Address:Vlan   : ' + (p.last ? ciscoMac(p.last) : '0000.0000.0000') + ':1\nSecurity Violation Count   : ' + (p.count || 0); }, 'switch');
+  cmd('config,config-if', 'interface range <rest>', 'Select several ports at once, for example: interface range fa0/3 - 8', function (n, d, s, t) {
+    var m = t.slice(2).join('').match(/^([a-z]+)(\d+)\/(\d+)-(\d+)$/i); if (!m) return '% Use the form: interface range fa0/3 - 8';
+    var list = []; for (var k = +m[3]; k <= +m[4]; k++) { var f = findIf(d, m[1] + m[2] + '/' + k); if (!f) return '% Invalid interface range. This ' + d.type + ' has: ' + d.ifs.map(function (x) { return E.shortIf(x.name); }).join(', '); list.push(f.name); }
+    if (!list.length) return '% Invalid interface range'; s.mode = 'config-if'; s.range = list; s.ifc = list[0];
+  });
+  cmd('config', 'ip dhcp snooping', 'Turn on DHCP snooping', function (n, d) { d.snoop.on = true; if (!d.snoop.vlan) return '(Q Net hint: snooping also has to be enabled for the VLAN: ip dhcp snooping vlan 1)'; }, 'switch');
+  cmd('config', 'no ip dhcp snooping', 'Turn off DHCP snooping', function (n, d) { d.snoop.on = false; }, 'switch');
+  cmd('config', 'ip dhcp snooping vlan <word>', 'Enable snooping on a VLAN', function (n, d, s, t) { if (t[4] !== '1') return '% Q Net switches have only VLAN 1.'; d.snoop.vlan = true; if (!d.snoop.on) return '(Q Net hint: snooping also has to be turned on globally: ip dhcp snooping)'; }, 'switch');
+  cmd('config-if', 'ip dhcp snooping trust', 'Mark this port as leading to a real DHCP server', function (n, d, s) { var f = swp(d, s); if (!f) return NOVL; f.trust = true; }, 'switch');
+  cmd('config-if', 'no ip dhcp snooping trust', 'Mark this port as untrusted', function (n, d, s) { var f = swp(d, s); if (!f) return NOVL; f.trust = false; }, 'switch');
+  cmd(SH, 'show ip dhcp snooping', 'DHCP snooping status', function (n, d) { var on = d.snoop.on && d.snoop.vlan; return 'Switch DHCP snooping is ' + (d.snoop.on ? 'enabled' : 'disabled') + '\nDHCP snooping is configured on following VLANs:\n' + (d.snoop.vlan ? '1' : 'none') + '\nDHCP server messages dropped on untrusted ports: ' + (d.snoop.drops || 0) + '\n\nInterface                  Trusted\n-----------------------    -------\n' + d.ifs.map(function (f) { return pad(f.name, 27) + (f.trust ? 'yes' : 'no'); }).join('\n') + (d.snoop.on !== d.snoop.vlan ? '\n(Q Net hint: snooping is not active yet. It needs both "ip dhcp snooping" and "ip dhcp snooping vlan 1".)' : (on && !d.ifs.some(function (f) { return f.trust; }) ? '\n(Q Net hint: no port is trusted, so every DHCP server is blocked, including the real one.)' : '')); }, 'switch');
+  /* ---- security: access lists ---- */
+  var PNAME = { www: 80, telnet: 23, domain: 53, ssh: 22, bootps: 67, bootpc: 68, smtp: 25 }, PSHOW = { 80: 'www', 23: 'telnet', 53: 'domain', 25: 'smtp' };
+  function aclParse(num, t) {
+    var nn = +num; if (!/^\d+$/.test(num) || !((nn >= 1 && nn <= 99) || (nn >= 100 && nn <= 199))) return '% Use a number from 1 to 99 for a standard list, or 100 to 199 for an extended list.';
+    var std = nn < 100, i = 0, a0 = (t[i++] || '').toLowerCase(), act = a0 && 'permit'.indexOf(a0) === 0 ? 'permit' : (a0 && 'deny'.indexOf(a0) === 0 ? 'deny' : ''), hint = '';
+    if (!act) return '% Start the rule with permit or deny.';
+    var e = { act: act, std: std, proto: 'ip', src: null, dst: null, port: 0, est: false, itype: '', hits: 0 }, txt = [act];
+    function addr(what, needWc) {
+      var w = (t[i] || '').toLowerCase();
+      if (w === 'any') { i++; txt.push('any'); return null; }
+      if (w === 'host') { var h = E.ip2n(t[i + 1] || ''); if (h === null) return '% After host, give one IP address.'; txt.push('host ' + t[i + 1]); i += 2; return [h, 0]; }
+      var a = E.ip2n(w); if (a === null) return '% Expected the ' + what + ': any, host A.B.C.D, or an address with a wildcard mask.';
+      var wc = E.ip2n(t[i + 1] || '');
+      if (wc === null) { if (needWc) return '% In an extended list, an address needs a wildcard mask after it (or use host A.B.C.D).'; i++; txt.push(std ? w : 'host ' + w); return [a, 0]; }
+      if (wc !== 0 && E.maskLen(t[i + 1]) >= 8 && E.maskLen(E.n2ip((~wc) >>> 0)) < 0) hint = '\n(Q Net hint: ' + t[i + 1] + ' looks like a subnet mask. Access lists use a wildcard mask, which is the inverse. For this network it would be ' + E.n2ip((~wc) >>> 0) + '. Remove the list with "no access-list ' + num + '" and enter it again.)';
+      txt.push(E.n2ip((a & ~wc) >>> 0) + ' ' + t[i + 1]); i += 2; return [a, wc];
+    }
+    if (std) { var s1 = addr('source', false); if (typeof s1 === 'string') return s1; e.src = s1; if (i < t.length) return '% A standard list (1 to 99) matches the source address only. Use an extended list (100 to 199) to match protocols, destinations or ports.'; }
+    else {
+      var pr = (t[i++] || '').toLowerCase(); if (['ip', 'icmp', 'tcp', 'udp'].indexOf(pr) < 0) return '% After permit or deny, an extended list needs a protocol: ip, icmp, tcp or udp.'; e.proto = pr; txt.push(pr);
+      var s2 = addr('source', true); if (typeof s2 === 'string') return s2; e.src = s2;
+      var d2 = addr('destination', true); if (typeof d2 === 'string') return d2; e.dst = d2;
+      var k = (t[i] || '').toLowerCase();
+      if (k === 'eq') { if (pr !== 'tcp' && pr !== 'udp') return '% Ports can only be matched with tcp or udp.'; var pv = (t[i + 1] || '').toLowerCase(), pnum = PNAME[pv] || (/^\d+$/.test(pv) ? +pv : 0); if (!(pnum > 0 && pnum < 65536)) return '% After eq, give a port number or name such as 80 or www.'; e.port = pnum; txt.push('eq ' + (PSHOW[pnum] || pnum)); i += 2; k = (t[i] || '').toLowerCase(); }
+      if (k === 'established') { if (pr !== 'tcp') return '% established only applies to tcp.'; e.est = true; txt.push('established'); i++; }
+      else if (k === 'echo' || k === 'echo-reply') { if (pr !== 'icmp') return '% ' + k + ' only applies to icmp.'; e.itype = k === 'echo' ? 'echo-request' : 'echo-reply'; txt.push(k); i++; }
+      if (i < t.length) return '% Q Net does not understand "' + t[i] + '" here. Supported endings: eq PORT, established (tcp), echo or echo-reply (icmp).';
+    }
+    e.text = txt.join(' '); e.hint = hint; return e;
+  }
+  cmd('config', 'access-list <word> <rest>', 'Add a line to a numbered access list', function (n, d, s, t) { var e = aclParse(t[1], t.slice(2)); if (typeof e === 'string') return e; var h = e.hint; delete e.hint; if (!d.acl[t[1]]) d.acl[t[1]] = []; if (d.acl[t[1]].length >= 20) return '% Q Net allows up to 20 lines in one list.'; d.acl[t[1]].push(e); return h; }, 'router');
+  cmd('config', 'no access-list <word>', 'Delete a whole access list', function (n, d, s, t) { if (!d.acl[t[2]]) return '% Access list ' + t[2] + ' does not exist.'; delete d.acl[t[2]]; }, 'router');
+  function grp(dir) { return function (n, d, s, t) { var f = E.ifc(d, s.ifc); if (!f.acl) f.acl = { 'in': '', out: '' }; f.acl[dir] = t[2]; if (!d.acl[t[2]]) return '(Q Net hint: access list ' + t[2] + ' does not exist yet. Until it has at least one line, this has no effect.)'; }; }
+  function ungrp(dir) { return function (n, d, s) { var f = E.ifc(d, s.ifc); if (f.acl) f.acl[dir] = ''; }; }
+  cmd('config-if', 'ip access-group <word> in', 'Filter packets arriving on this interface', grp('in'), 'router');
+  cmd('config-if', 'ip access-group <word> out', 'Filter packets leaving this interface', grp('out'), 'router');
+  cmd('config-if', 'no ip access-group <word> in', 'Remove the inbound filter', ungrp('in'), 'router');
+  cmd('config-if', 'no ip access-group <word> out', 'Remove the outbound filter', ungrp('out'), 'router');
+  function showAcl(n, d) { var ks = Object.keys(d.acl).filter(function (k) { return d.acl[k].length; }); if (!ks.length) return '(no access lists are configured)'; return ks.map(function (k) { var used = []; d.ifs.forEach(function (f) { if (f.acl && f.acl['in'] === k) used.push(E.shortIf(f.name) + ' in'); if (f.acl && f.acl.out === k) used.push(E.shortIf(f.name) + ' out'); }); return (+k < 100 ? 'Standard' : 'Extended') + ' IP access list ' + k + '\n' + d.acl[k].map(function (e, i) { return '    ' + ((i + 1) * 10) + ' ' + e.text + (e.hits ? ' (' + e.hits + ' match' + (e.hits === 1 ? '' : 'es') + ')' : ''); }).join('\n') + '\n    (Q Net note: ' + (used.length ? 'applied on ' + used.join(', ') : 'not applied to any interface yet') + '. An unwritten "deny any" follows the last line.)'; }).join('\n'); }
+  cmd(SH, 'show access-lists', 'Access lists and how many packets matched each line', showAcl, 'router');
+  cmd(SH, 'show ip access-lists', 'Access lists and how many packets matched each line', showAcl, 'router');
+  cmd('priv', 'clear access-list counters', 'Reset the match counters', function (n, d) { Object.keys(d.acl).forEach(function (k) { d.acl[k].forEach(function (e) { e.hits = 0; }); }); }, 'router');
+
+  function awaiting(d) { if (d.type === 'pc' || d.type === 'server') return !!d.cw && d.cw.stage === 'pw'; return d.type !== 'hub' && !!st(d).await; }
   function exec(net, d, line) {
     line = String(line).slice(0, 200);
     if (d.type === 'hub') return 'A hub has no command line. It is not configurable.';
-    if (line.trim() && !/\?\s*$/.test(line) && !awaiting(d)) { d.hist.push(line.trim()); if (d.hist.length > 300) d.hist.shift(); }
+    if (line.trim() && !/\?\s*$/.test(line) && !awaiting(d) && !d.cw) { d.hist.push(line.trim()); if (d.hist.length > 300) d.hist.shift(); }
     return d.type === 'pc' || d.type === 'server' ? pcExec(net, d, line) : iosExec(net, d, line);
   }
   return { exec2: function (net, d, line) { var k = st(d).mode; st(d).mode = 'priv'; var o = iosExec(net, d, line); st(d).mode = k; return o; }, awaiting: awaiting, exec: exec, prompt: prompt, complete: complete, setPc: setPc, winMac: winMac, ciscoMac: ciscoMac, showRun: showRun, showRoute: showRoute, showArp: showArp, showMac: showMac, showIpIntBrief: showIpIntBrief, help: help };
@@ -1136,7 +1307,7 @@ var QL = (function (E, C) {
       { t: 'From PC2 (another network), ping the switch. It fails until the switch has a default gateway. Set it to 192.168.1.1.', h: 'On the switch, in configuration mode: ip default-gateway 192.168.1.1', c: function (x) { return x.d('sw1').gw === '192.168.1.1' && x.ran('pc2', /^ping\s+192\.168\.1\.2$/i) && x.ping('pc2', '192.168.1.2'); } },
       { t: 'Protect privileged mode with: enable secret', h: 'In configuration mode: enable secret followed by a password of your choice. Remember it.', c: function (x) { return !!x.d('sw1').sec.secret; } },
       { t: 'Set a password on the remote-access lines: line vty 0 4, password, login.', h: 'line vty 0 4, then password followed by a word, then login', c: function (x) { var s = x.d('sw1').sec; return !!s.vty && s.vtyLogin; } },
-      { t: 'From PC2, check that the switch answers on the telnet port: telnet 192.168.1.2', h: 'Port 23 opens once the vty lines have a password.', c: function (x) { return x.ran('pc2', /^telnet\s+192\.168\.1\.2(\s+23)?$/i) && x.tcp('pc2', '192.168.1.2', 23) === 'ok'; } },
+      { t: 'From PC2, check that the switch answers on the telnet port: telnet 192.168.1.2', h: 'Port 23 opens once the vty lines have a password. Type that password when the PC asks for it.', c: function (x) { return x.ran('pc2', /^telnet\s+192\.168\.1\.2(\s+23)?$/i) && x.tcp('pc2', '192.168.1.2', 23) === 'ok'; } },
       { t: 'Why does a layer 2 switch need an IP address at all?', h: 'It forwarded PC1\'s frames before it had one.', ask: ['To forward frames between its ports', 'So that administrators can reach the switch itself over the network', 'To give addresses to the PCs'], c: function (x) { return String(x.ans[7]) === '1'; } }
     ],
     solve: function (n) { var s = E.dev(n, 'sw1'); ['en', 'conf t', 'hostname S1', 'int vlan 1', 'ip address 192.168.1.2 255.255.255.0', 'no shut', 'exit', 'ip default-gateway 192.168.1.1', 'enable secret class', 'line vty 0 4', 'password cisco', 'login', 'end'].forEach(function (l) { C.exec(n, s, l); }); C.exec(n, E.dev(n, 'pc1'), 'ping 192.168.1.2'); C.exec(n, E.dev(n, 'pc2'), 'ping 192.168.1.2'); C.exec(n, E.dev(n, 'pc2'), 'telnet 192.168.1.2'); return { 7: '1' }; }
@@ -1167,6 +1338,123 @@ var QL = (function (E, C) {
       C.setPc(n, sv, '172.16.2.100', M24s, '172.16.2.1'); sv.svc.rec['intranet.qnet.test'] = '172.16.2.100'; C.setPc(n, c, '172.16.2.20', M24s, '172.16.2.1', '172.16.2.100');
       C.exec(n, a, 'ipconfig /renew'); C.exec(n, b, 'ipconfig /renew'); C.exec(n, a, 'curl intranet.qnet.test'); C.exec(n, a, 'curl intranet.qnet.test'); return {};
     }
+  });
+
+  /* ================= security labs ================= */
+  function runAll(n, k, lines) { var d = E.dev(n, k); lines.forEach(function (l) { C.exec(n, d, l); }); }
+  function has(list, f) { return !!list && list.some(f); }
+  function covers(spec, ip, wcWant) { return !!spec && spec[0] === E.ip2n(ip) && spec[1] === E.ip2n(wcWant); }
+  L.push({
+    id: 21, sec: 1, title: 'Security 1: Harden a router and a switch', goal: 'A device with no passwords can be reconfigured by anyone who reaches it. Lock down R1, then close the unused ports on the switch.',
+    build: function () { var n = E.newNet(), r = E.addDev(n, 'router', 500, 120, 'R1', 'r1'), s = E.addDev(n, 'switch', 500, 290, 'S1', 'sw1'); rif(r, 0, '192.168.1.1', M24s); E.connect(n, r, 'GigabitEthernet0/0', s, 'FastEthernet0/1'); E.connect(n, pc(n, 'pc1', 'PC1', 300, 450, '192.168.1.10', M24s, '192.168.1.1'), null, s, 'FastEthernet0/2'); E.connect(n, pc(n, 'pc2', 'PC2', 700, 450, '192.168.1.11', M24s, '192.168.1.1'), null, s, 'FastEthernet0/3'); return n; },
+    steps: [
+      { t: 'On R1, require every new password to be at least 10 characters.', h: 'In configuration mode: security passwords min-length 10', c: function (x) { return x.d('r1').sec.minlen >= 10; } },
+      { t: 'Protect privileged mode on R1 with enable secret.', h: 'enable secret followed by a password of 10 or more characters. Remember it.', c: function (x) { return x.d('r1').sec.secret.length >= 10; } },
+      { t: 'Put a password on the console line and require it at login.', h: 'line console 0, then password ..., then login', c: function (x) { var s = x.d('r1').sec; return s.con.length >= 10 && s.conLogin; } },
+      { t: 'Put a password on the remote-access (vty) lines and require it at login.', h: 'line vty 0 4, then password ..., then login', c: function (x) { var s = x.d('r1').sec; return (s.vty.length >= 10 && s.vtyLogin) || (s.loginLocal && Object.keys(s.users).length > 0); } },
+      { t: 'Run show running-config and find the line passwords. Then hide them with service password-encryption and look again.', h: 'show running-config, then in configuration mode: service password-encryption, then show running-config again', c: function (x) { return x.d('r1').sec.enc && x.d('r1').hist.filter(function (h) { return /^(do\s+)?sh\S*\s+ru\S*$/i.test(h); }).length >= 2; } },
+      { t: 'Add a login banner that warns against unauthorized access.', h: 'banner motd #Authorized access only#', c: function (x) { return x.d('r1').sec.banner.length >= 8; } },
+      { t: 'On S1, shut down the unused ports Fa0/4 to Fa0/8 with one command set.', h: 'interface range fa0/4 - 8, then shutdown', c: function (x) { var d = x.d('sw1'); return d.ifs.slice(3).every(function (f) { return f.shut; }) && !d.ifs[0].shut && !d.ifs[1].shut && !d.ifs[2].shut; } },
+      { t: 'PC1 can still ping PC2 and R1 after your changes.', h: 'Hardening must not break the network. If a ping fails, check which ports you shut.', c: function (x) { return x.d('sw1').ifs.slice(3).some(function (f) { return f.shut; }) && x.ping('pc1', '192.168.1.11') && x.ping('pc1', '192.168.1.1'); } },
+      { t: 'Why should the banner not say "Welcome"?', h: 'Think about what the banner is for if someone is later prosecuted.', ask: ['It could be read as an invitation, which weakens a legal case against an intruder', 'Routers cannot display that word', 'It makes the router slower'], c: function (x) { return String(x.ans[8]) === '0'; } }
+    ],
+    solve: function (n) { runAll(n, 'r1', ['en', 'show running-config', 'conf t', 'security passwords min-length 10', 'enable secret Brookdale2027', 'line console 0', 'password ConsolePass1', 'login', 'line vty 0 4', 'password RemotePass12', 'login', 'exit', 'service password-encryption', 'banner motd #Authorized access only#', 'do show running-config']); runAll(n, 'sw1', ['en', 'conf t', 'interface range fa0/4 - 8', 'shutdown']); return { 8: '0' }; }
+  });
+  L.push({
+    id: 22, sec: 2, title: 'Security 2: Telnet and SSH', goal: 'R1 accepts Telnet with the password cisco12345. PC1 is the administrator. PC2 shares the same hub, so it receives a copy of every frame. See what PC2 can read, then replace Telnet with SSH.',
+    build: function () { var n = E.newNet(), r = E.addDev(n, 'router', 760, 280, 'R1', 'r1'), h = E.addDev(n, 'hub', 470, 280, 'Hub1', 'hub'); rif(r, 0, '192.168.1.1', M24s); r.sec.vty = 'cisco12345'; r.sec.vtyLogin = true; E.connect(n, pc(n, 'pc1', 'PC1', 220, 150, '192.168.1.10', M24s, '192.168.1.1'), null, h, null); E.connect(n, pc(n, 'pc2', 'PC2', 220, 420, '192.168.1.20', M24s, '192.168.1.1'), null, h, null); E.connect(n, h, null, r, 'GigabitEthernet0/0'); n.notes.push({ id: 'n1', x: 220, y: 95, text: 'Administrator' }, { id: 'n2', x: 220, y: 490, text: 'Someone else on the LAN' }); return n; },
+    steps: [
+      { t: 'From PC1, log in to R1 with Telnet: telnet 192.168.1.1, password cisco12345.', h: 'Type the command, then the password at the Password: prompt.', c: function (x) { return x.ran('pc1', /^telnet\s+192\.168\.1\.1$/i); } },
+      { t: 'In Packet steps, find "Hub1 to PC2" for the segment with Telnet data. What can PC2 see?', h: 'Select that row and read the Telnet section.', ask: ['Nothing; PC2 receives no copy', 'The password, in readable text', 'Only encrypted data'], c: function (x) { return String(x.ans[1]) === '1'; } },
+      { t: 'On R1, set the domain name to qnet.test.', h: 'In configuration mode: ip domain-name qnet.test', c: function (x) { return x.d('r1').sec.domain.length > 0; } },
+      { t: 'Create a local user named admin with a secret password.', h: 'username admin secret followed by a password. Remember it.', c: function (x) { return x.d('r1').sec.users.admin !== undefined; } },
+      { t: 'Generate RSA keys of 2048 bits.', h: 'crypto key generate rsa modulus 2048', c: function (x) { return x.d('r1').sec.keys >= 2048; } },
+      { t: 'On the vty lines, check logins against the local users and allow SSH only.', h: 'line vty 0 4, then login local, then transport input ssh', c: function (x) { var s = x.d('r1').sec; return s.loginLocal && s.transport === 'ssh'; } },
+      { t: 'From PC1, log in with SSH: ssh -l admin 192.168.1.1', h: 'Type the command, then the admin password you chose.', c: function (x) { return x.ran('pc1', /^ssh\s+(-l\s+admin\s+192\.168\.1\.1|admin@192\.168\.1\.1)$/i) && x.tcp('pc1', '192.168.1.1', 22) === 'ok'; } },
+      { t: 'Try Telnet again from PC1. It is now refused.', h: 'telnet 192.168.1.1', c: function (x) { return x.d('pc1').hist.filter(function (h) { return /^telnet\s+192\.168\.1\.1$/i.test(h); }).length >= 2 && x.tcp('pc1', '192.168.1.1', 23) === 'refused'; } },
+      { t: 'Replay the SSH login. PC2 still receives a copy of every frame. What can it read now?', h: 'Select "Hub1 to PC2" for the segment with SSH data.', ask: ['The password, as before', 'Only scrambled data it cannot read', 'Nothing arrives at PC2 any more'], c: function (x) { return String(x.ans[8]) === '1'; } }
+    ],
+    solve: function (n) { var p = E.dev(n, 'pc1'); C.exec(n, p, 'telnet 192.168.1.1'); C.exec(n, p, 'cisco12345'); runAll(n, 'r1', ['en', 'conf t', 'ip domain-name qnet.test', 'username admin secret Str0ngPass', 'crypto key generate rsa modulus 2048', 'line vty 0 4', 'login local', 'transport input ssh']); C.exec(n, p, 'ssh -l admin 192.168.1.1'); C.exec(n, p, 'Str0ngPass'); C.exec(n, p, 'telnet 192.168.1.1'); return { 1: '1', 8: '1' }; }
+  });
+  L.push({
+    id: 23, sec: 3, title: 'Security 3: Port security', goal: 'Port Fa0/1 on S1 is meant for PC1 only. Someone has put a small hub under the desk so a second device can share the wall jack. Make the switch notice.',
+    build: function () { var n = E.newNet(), s = E.addDev(n, 'switch', 640, 250, 'S1', 'sw1'), h = E.addDev(n, 'hub', 360, 250, 'Hub1', 'hub'); E.connect(n, s, 'FastEthernet0/1', h, null); E.connect(n, pc(n, 'pc1', 'PC1', 160, 140, '10.5.5.1', M24s), null, h, null); pc(n, 'lap', 'Laptop', 160, 400, '10.5.5.66', M24s); E.connect(n, pc(n, 'pc2', 'PC2', 880, 250, '10.5.5.2', M24s), null, s, 'FastEthernet0/2'); n.notes.push({ id: 'n1', x: 360, y: 190, text: 'Hub under the desk' }, { id: 'n2', x: 160, y: 470, text: 'Not authorized' }); return n; },
+    steps: [
+      { t: 'On S1, make Fa0/1 an access port and turn on port security.', h: 'interface fa0/1, switchport mode access, switchport port-security', c: function (x) { var f = x.d('sw1').ifs[0]; return !!f.access && !!f.ps && f.ps.on; } },
+      { t: 'Allow one MAC address and make it sticky, so the switch remembers the first device it sees.', h: 'switchport port-security maximum 1 and switchport port-security mac-address sticky', c: function (x) { var f = x.d('sw1').ifs[0]; return !!f.ps && f.ps.max === 1 && f.ps.sticky; } },
+      { t: 'From PC1, ping PC2 (10.5.5.2). The switch learns PC1 as the allowed device.', h: 'ping 10.5.5.2', c: function (x) { var f = x.d('sw1').ifs[0]; return x.ran('pc1', /^ping\s+10\.5\.5\.2$/i) && !!f.ps && f.ps.macs.indexOf(x.d('pc1').ifs[0].mac) >= 0; } },
+      { t: 'Run show port-security on S1.', h: 'From privileged mode: show port-security', c: function (x) { return x.ran('sw1', /^(do\s+)?sh\S*\s+port-s\S*$/i); } },
+      { t: 'Now play the intruder: cable the Laptop to Hub1 and ping PC2 from it.', h: 'Pick Cable, click Laptop, then Hub1. Then on the Laptop: ping 10.5.5.2', c: function (x) { var f = x.d('sw1').ifs[0]; return x.ran('lap', /^ping\s+10\.5\.5\.2$/i) && !!f.ps && (f.ps.count || 0) >= 1; } },
+      { t: 'Run show port-security interface fa0/1. What is the Port Status?', h: 'Read the second line of the output.', ask: 'text', ph: 'Port status', c: function (x) { return /secure.?shut\s*down|err.?disabled?/i.test(String(x.ans[5] || '')); } },
+      { t: 'Recover: remove the Laptop\'s cable, then shut down and re-enable Fa0/1. PC1 can ping PC2 again.', h: 'Delete tool on the Laptop cable. On S1: interface fa0/1, shutdown, no shutdown', c: function (x) { var f = x.d('sw1').ifs[0], lp = E.peer(x.net, x.d('lap'), x.d('lap').ifs[0]); return !lp && !f.errdis && !!f.ps && f.ps.on && (f.ps.count || 0) >= 1 && x.ping('pc1', '10.5.5.2'); } },
+      { t: 'The port shut down for PC1 as well as the intruder. Which violation mode would drop the intruder\'s frames and keep the port up?', h: 'The three modes are shutdown, restrict and protect.', ask: ['shutdown', 'restrict', 'There is no such mode'], c: function (x) { return String(x.ans[7]) === '1'; } }
+    ],
+    solve: function (n) { runAll(n, 'sw1', ['en', 'conf t', 'int fa0/1', 'switchport mode access', 'switchport port-security', 'switchport port-security maximum 1', 'switchport port-security mac-address sticky', 'end']); C.exec(n, E.dev(n, 'pc1'), 'ping 10.5.5.2'); C.exec(n, E.dev(n, 'sw1'), 'show port-security'); E.connect(n, E.dev(n, 'lap'), null, E.dev(n, 'hub'), null); C.exec(n, E.dev(n, 'lap'), 'ping 10.5.5.2'); var l = E.linkOf(n, E.dev(n, 'lap'), E.dev(n, 'lap').ifs[0]); E.removeLink(n, l.id); runAll(n, 'sw1', ['conf t', 'int fa0/1', 'shutdown', 'no shutdown']); return { 5: 'Secure-shutdown', 7: '1' }; }
+  });
+  function threeLans() {
+    var n = E.newNet(), r = E.addDev(n, 'router', 500, 200, 'R1', 'r1'), s = E.addDev(n, 'switch', 250, 200, 'SW1', 'sw1'), sv = E.addDev(n, 'server', 800, 200, 'Server1', 'srv');
+    rif(r, 0, '192.168.1.1', M24s); rif(r, 1, '192.168.2.1', M24s); rif(r, 2, '192.168.3.1', M24s); sv.ifs[0].ip = '192.168.3.100'; sv.ifs[0].mask = M24s; sv.gw = '192.168.3.1'; sv.svc.page = 'Staff records';
+    E.connect(n, r, 'GigabitEthernet0/0', s, null); E.connect(n, pc(n, 'pc1', 'Staff1', 110, 90, '192.168.1.10', M24s, '192.168.1.1'), null, s, null); E.connect(n, pc(n, 'pc2', 'Staff2', 110, 320, '192.168.1.11', M24s, '192.168.1.1'), null, s, null);
+    E.connect(n, r, 'GigabitEthernet0/1', pc(n, 'pc3', 'Guest', 500, 440, '192.168.2.10', M24s, '192.168.2.1'), null); E.connect(n, r, 'GigabitEthernet0/2', sv, null);
+    n.notes.push({ id: 'n1', x: 250, y: 140, text: 'Staff 192.168.1.0/24' }, { id: 'n2', x: 640, y: 440, text: 'Guests 192.168.2.0/24' }, { id: 'n3', x: 800, y: 140, text: 'Servers 192.168.3.0/24' }); return n;
+  }
+  L.push({
+    id: 24, sec: 4, title: 'Security 4: Standard access lists', goal: 'Guests share the building network but must not reach the server LAN. Staff must. Filter by source address with a standard access list.',
+    build: threeLans,
+    steps: [
+      { t: 'Before filtering: from Guest, ping the server at 192.168.3.100. It works, which is the problem.', h: 'ping 192.168.3.100 on Guest', c: function (x) { return x.ran('pc3', /^ping\s+192\.168\.3\.100$/i); } },
+      { t: 'What wildcard mask matches every address in 192.168.2.0/24?', h: 'A wildcard mask is the inverse of the subnet mask 255.255.255.0.', ask: 'text', ph: 'Wildcard mask', c: function (x) { return num(x.ans[1], /^0\.0\.0\.255$/); } },
+      { t: 'On R1, create access list 10 that denies the guest network.', h: 'access-list 10 deny 192.168.2.0 0.0.0.255', c: function (x) { return has(x.d('r1').acl['10'], function (e) { return e.act === 'deny' && covers(e.src, '192.168.2.0', '0.0.0.255'); }); } },
+      { t: 'Add a second line to list 10 that permits everyone else.', h: 'access-list 10 permit any', c: function (x) { var l = x.d('r1').acl['10'] || []; var di = -1, pi = -1; l.forEach(function (e, i) { if (e.act === 'deny' && covers(e.src, '192.168.2.0', '0.0.0.255') && di < 0) di = i; if (e.act === 'permit' && !e.src && pi < 0) pi = i; }); return di >= 0 && pi > di; } },
+      { t: 'Apply list 10 outbound on G0/2, the interface facing the servers.', h: 'interface g0/2, then ip access-group 10 out', c: function (x) { var f = x.d('r1').ifs[2]; return !!f.acl && f.acl.out === '10'; } },
+      { t: 'Result: Guest cannot ping the server, Staff1 can, and Guest can still ping Staff1.', h: 'Test all three. If Staff1 is blocked, check for the permit line.', c: function (x) { return !x.ping('pc3', '192.168.3.100') && x.ping('pc1', '192.168.3.100') && x.ping('pc3', '192.168.1.10'); } },
+      { t: 'Run show access-lists on R1 and read the match counts.', h: 'From privileged mode: show access-lists', c: function (x) { return x.ran('r1', /^(do\s+)?sh\S*\s+(ip\s+)?acc\S*$/i); } },
+      { t: 'If list 10 had only the deny line, what would happen to Staff traffic to the servers?', h: 'What comes after the last line of every access list?', ask: ['It would pass, because it does not match the deny line', 'It would be dropped by the unwritten "deny any" at the end', 'The router would ask what to do'], c: function (x) { return String(x.ans[7]) === '1'; } },
+      { t: 'Why is this list placed close to the servers and not inbound on the guest interface?', h: 'A standard list sees only the source. Inbound on G0/1 it would block guests from everything.', ask: ['A standard list matches only the source, so near the source it would cut guests off from every network', 'Outbound lists are faster', 'Inbound lists cannot use deny'], c: function (x) { return String(x.ans[8]) === '0'; } }
+    ],
+    solve: function (n) { C.exec(n, E.dev(n, 'pc3'), 'ping 192.168.3.100'); runAll(n, 'r1', ['en', 'conf t', 'access-list 10 deny 192.168.2.0 0.0.0.255', 'access-list 10 permit any', 'int g0/2', 'ip access-group 10 out', 'end', 'show access-lists']); return { 1: '0.0.0.255', 7: '1', 8: '0' }; }
+  });
+  L.push({
+    id: 25, sec: 5, title: 'Security 5: Extended access lists and a DMZ', goal: 'R1 is the edge of a small company. Policy for traffic arriving from outside: anyone may open the web server in the DMZ; replies to connections that started inside may return; everything else is dropped.',
+    build: function () {
+      var n = E.newNet(), r = E.addDev(n, 'router', 500, 230, 'R1', 'r1'), sv = E.addDev(n, 'server', 500, 450, 'Web', 'srv');
+      rif(r, 0, '10.1.1.1', M24s); rif(r, 1, '172.16.1.1', M24s); rif(r, 2, '203.0.113.1', M24s); sv.ifs[0].ip = '172.16.1.100'; sv.ifs[0].mask = M24s; sv.gw = '172.16.1.1'; sv.svc.page = 'Public web site';
+      E.connect(n, r, 'GigabitEthernet0/0', pc(n, 'pc1', 'Inside', 170, 230, '10.1.1.10', M24s, '10.1.1.1'), null); E.connect(n, r, 'GigabitEthernet0/1', sv, null); E.connect(n, r, 'GigabitEthernet0/2', pc(n, 'out', 'Outside', 830, 230, '203.0.113.50', M24s, '203.0.113.1'), null);
+      n.notes.push({ id: 'n1', x: 170, y: 170, text: 'Inside 10.1.1.0/24' }, { id: 'n2', x: 650, y: 450, text: 'DMZ 172.16.1.0/24' }, { id: 'n3', x: 830, y: 170, text: 'Outside (Internet)' }); return n;
+    },
+    steps: [
+      { t: 'Before filtering: from Outside, ping the inside PC at 10.1.1.10. It answers, so the inside is exposed.', h: 'ping 10.1.1.10 on Outside', c: function (x) { return x.ran('out', /^ping\s+10\.1\.1\.10$/i); } },
+      { t: 'On R1, start access list 110: permit TCP from anyone to the web server 172.16.1.100 on port 80.', h: 'access-list 110 permit tcp any host 172.16.1.100 eq 80', c: function (x) { return has(x.d('r1').acl['110'], function (e) { return e.act === 'permit' && e.proto === 'tcp' && !e.src && !!e.dst && e.dst[0] === E.ip2n('172.16.1.100') && e.dst[1] === 0 && e.port === 80; }); } },
+      { t: 'Add a line that lets replies to inside-started TCP connections return.', h: 'access-list 110 permit tcp any any established', c: function (x) { return has(x.d('r1').acl['110'], function (e) { return e.act === 'permit' && e.proto === 'tcp' && e.est; }); } },
+      { t: 'Add a line that lets ping replies return, without letting ping requests in.', h: 'access-list 110 permit icmp any any echo-reply', c: function (x) { return has(x.d('r1').acl['110'], function (e) { return e.act === 'permit' && e.proto === 'icmp' && e.itype === 'echo-reply'; }); } },
+      { t: 'Apply list 110 inbound on G0/2, the outside interface.', h: 'interface g0/2, then ip access-group 110 in', c: function (x) { var f = x.d('r1').ifs[2]; return !!f.acl && f.acl['in'] === '110'; } },
+      { t: 'Outside can open the web site (curl 172.16.1.100) but can no longer ping the inside PC or the server.', h: 'Test from Outside: curl 172.16.1.100, ping 10.1.1.10, ping 172.16.1.100', c: function (x) { return x.ran('out', /^curl\s+(http:\/\/)?172\.16\.1\.100\/?$/i) && x.http('out', '172.16.1.100') && !x.ping('out', '10.1.1.10') && !x.ping('out', '172.16.1.100'); } },
+      { t: 'Inside can still ping Outside (203.0.113.50) and open the web site.', h: 'From Inside: ping 203.0.113.50 and curl 172.16.1.100. If the ping fails, check the echo-reply line.', c: function (x) { var f = x.d('r1').ifs[2]; return !!f.acl && !!f.acl['in'] && !!x.d('r1').acl[f.acl['in']] && x.ping('pc1', '203.0.113.50') && x.http('pc1', '172.16.1.100') && x.tcp('pc1', '203.0.113.50', 80) === 'refused'; } },
+      { t: 'Run show access-lists. Which line has counted the web requests?', h: 'show access-lists', c: function (x) { return x.ran('r1', /^(do\s+)?sh\S*\s+(ip\s+)?acc\S*$/i); } },
+      { t: 'From Outside, ping 10.1.1.10 and press "Why did it fail?". What dropped the packet?', h: 'Read "What happened here" at R1.', ask: ['A deny line you wrote', 'The unwritten "deny any" at the end of list 110', 'The inside PC ignored it'], c: function (x) { return String(x.ans[8]) === '1'; } }
+    ],
+    solve: function (n) { C.exec(n, E.dev(n, 'out'), 'ping 10.1.1.10'); runAll(n, 'r1', ['en', 'conf t', 'access-list 110 permit tcp any host 172.16.1.100 eq www', 'access-list 110 permit tcp any any established', 'access-list 110 permit icmp any any echo-reply', 'int g0/2', 'ip access-group 110 in', 'end', 'sh access-lists']); C.exec(n, E.dev(n, 'out'), 'curl 172.16.1.100'); return { 8: '1' }; }
+  });
+  L.push({
+    id: 26, sec: 6, title: 'Security 6: DHCP snooping', goal: 'Someone has plugged in a device that answers DHCP requests. PCs that believe it get the wrong gateway, and their traffic goes through the intruder. Teach the switch which port the real DHCP server is on.',
+    build: function () {
+      var n = E.newNet(), s = E.addDev(n, 'switch', 500, 270, 'S1', 'sw1'), r = E.addDev(n, 'router', 820, 270, 'R1', 'r1'), g = E.addDev(n, 'router', 500, 470, 'Rogue', 'rogue');
+      rif(r, 0, '192.168.50.1', M24s); r.dhcpd.pools.push({ name: 'LAN', net: '192.168.50.0', mask: M24s, gw: '192.168.50.1', dns: '' }); r.dhcpd.excl.push(['192.168.50.1', '192.168.50.9']);
+      rif(g, 0, '192.168.50.200', M24s); g.dhcpd.pools.push({ name: 'FAKE', net: '192.168.50.0', mask: M24s, gw: '192.168.50.200', dns: '' }); g.dhcpd.excl.push(['192.168.50.1', '192.168.50.99']); g.sec.secret = 'x' + Math.random().toString(36).slice(2, 10);
+      E.connect(n, pc(n, 'pc1', 'PC1', 200, 150), null, s, 'FastEthernet0/1'); E.connect(n, s, 'FastEthernet0/2', g, 'GigabitEthernet0/0'); E.connect(n, pc(n, 'pc2', 'PC2', 200, 400), null, s, 'FastEthernet0/3'); E.connect(n, s, 'FastEthernet0/8', r, 'GigabitEthernet0/0');
+      n.notes.push({ id: 'n1', x: 820, y: 210, text: 'Real DHCP server' }, { id: 'n2', x: 640, y: 470, text: 'Unknown device' }); return n;
+    },
+    steps: [
+      { t: 'On PC1, run ipconfig /renew and read the result.', h: 'ipconfig /renew', c: function (x) { return x.ran('pc1', /^ipconfig\s+\/renew$/i); } },
+      { t: 'Which default gateway did PC1 receive?', h: 'Read the ipconfig output. Compare it with R1\'s address, 192.168.50.1.', ask: 'text', ph: 'Gateway address', c: function (x) { return num(x.ans[1], /^192\.168\.50\.200$/); } },
+      { t: 'On S1, turn on DHCP snooping, globally and for VLAN 1.', h: 'In configuration mode: ip dhcp snooping, then ip dhcp snooping vlan 1', c: function (x) { var s = x.d('sw1').snoop; return s.on && s.vlan; } },
+      { t: 'Trust only the port that leads to the real server, Fa0/8.', h: 'interface fa0/8, then ip dhcp snooping trust', c: function (x) { var d = x.d('sw1'); return !!d.ifs[7].trust && d.ifs.slice(0, 7).every(function (f) { return !f.trust; }); } },
+      { t: 'Renew PC1 and PC2. Both now get the gateway 192.168.50.1.', h: 'ipconfig /renew on each PC', c: function (x) { return ['pc1', 'pc2'].every(function (k) { var d = x.d(k); return d.dhcp && d.gw === '192.168.50.1' && !!d.ifs[0].ip; }); } },
+      { t: 'Run show ip dhcp snooping on S1 and find the count of dropped server messages.', h: 'From privileged mode: show ip dhcp snooping', c: function (x) { return x.ran('sw1', /^(do\s+)?sh\S*\s+ip\s+dh\S*\s+sn\S*$/i) && (x.d('sw1').snoop.drops || 0) >= 1; } },
+      { t: 'Why is a rogue DHCP server dangerous even though PCs still get a working address?', h: 'Look at which gateway it handed out.', ask: ['It uses up electricity', 'It can name itself as the gateway or DNS server, so it sees or redirects the victims\' traffic', 'It makes the real server shut down'], c: function (x) { return String(x.ans[6]) === '1'; } },
+      { t: 'With snooping on, where do the switch\'s untrusted ports still allow DHCP messages to go?', h: 'Clients must still be able to ask.', ask: ['Nowhere; all DHCP is blocked on untrusted ports', 'Client messages (Discover, Request) are allowed in; server messages (Offer, Acknowledge) are dropped', 'Server messages are allowed in; client messages are dropped'], c: function (x) { return String(x.ans[7]) === '1'; } }
+    ],
+    solve: function (n) { C.exec(n, E.dev(n, 'pc1'), 'ipconfig /renew'); runAll(n, 'sw1', ['en', 'conf t', 'ip dhcp snooping', 'ip dhcp snooping vlan 1', 'int fa0/8', 'ip dhcp snooping trust', 'end']); C.exec(n, E.dev(n, 'pc1'), 'ipconfig /renew'); C.exec(n, E.dev(n, 'pc2'), 'ipconfig /renew'); C.exec(n, E.dev(n, 'sw1'), 'show ip dhcp snooping'); return { 1: '192.168.50.200', 6: '1', 7: '1' }; }
   });
 
   /* ---- lab packs: labs written without code ---- */
@@ -1387,7 +1675,7 @@ var QL = (function (E, C) {
       return;
     }
     if (d.type === 'hub') { $('paneSet').innerHTML = '<p class="goal">A hub has no settings. Double-click it on the canvas to rename it.</p><table class="g"><tr><th>Port</th><th>Cabled to</th></tr>' + d.ifs.map(function (f) { return '<tr><td>' + f.name + '</td><td>' + esc(linkTxt(d, f)) + '</td></tr>'; }).join('') + '</table>'; return; }
-    h = '<p class="goal">Routers and switches are configured from the Command line, as on real equipment. This table is a live summary.</p><table class="g"><tr><th>Interface</th><th>IP address</th><th>Status</th><th>MAC address</th><th>Cabled to</th></tr>' + d.ifs.concat(d.svi ? [d.svi] : []).map(function (f) { return '<tr><td>' + f.name + '</td><td>' + (f.ip ? f.ip + ' /' + E.maskLen(f.mask) : (d.type === 'router' || f.name === 'Vlan1' ? 'none' : '')) + '</td><td>' + (f.shut ? 'shut down' : (E.ifUp(S.net, d, f) ? 'up' : 'down')) + '</td><td>' + C.ciscoMac(f.mac) + '</td><td>' + (f.name === 'Vlan1' ? 'management interface' : esc(linkTxt(d, f))) + '</td></tr>'; }).join('') + '</table>';
+    h = '<p class="goal">Routers and switches are configured from the Command line, as on real equipment. This table is a live summary.</p><table class="g"><tr><th>Interface</th><th>IP address</th><th>Status</th><th>MAC address</th><th>Cabled to</th></tr>' + d.ifs.concat(d.svi ? [d.svi] : []).map(function (f) { return '<tr><td>' + f.name + '</td><td>' + (f.ip ? f.ip + ' /' + E.maskLen(f.mask) : (d.type === 'router' || f.name === 'Vlan1' ? 'none' : '')) + '</td><td>' + (f.shut ? 'shut down' : f.errdis ? 'err-disabled' : (E.ifUp(S.net, d, f) ? 'up' : 'down')) + (f.ps && f.ps.on ? ', port security' : '') + (f.trust ? ', DHCP trusted' : '') + (f.acl && (f.acl['in'] || f.acl.out) ? ', access list ' + [f.acl['in'] ? f.acl['in'] + ' in' : '', f.acl.out ? f.acl.out + ' out' : ''].filter(Boolean).join(' and ') : '') + '</td><td>' + C.ciscoMac(f.mac) + '</td><td>' + (f.name === 'Vlan1' ? 'management interface' : esc(linkTxt(d, f))) + '</td></tr>'; }).join('') + '</table>';
     $('paneSet').innerHTML = h;
   }
   function tables(d) {
@@ -1398,16 +1686,16 @@ var QL = (function (E, C) {
     else h = '<b>Routing table</b> (same as show ip route)<pre class="tbl">' + esc(C.showRoute(S.net, d)) + '</pre><b>ARP table</b> (same as show arp)<pre class="tbl">' + esc(C.showArp(S.net, d)) + '</pre>' + (d.dhcpd.pools.length ? '<b>DHCP leases</b> (same as show ip dhcp binding)<pre class="tbl">' + esc(C.exec2(S.net, d, 'show ip dhcp binding')) + '</pre>' : '');
     $('paneTab').innerHTML = h;
   }
-  var NETCMD = /^\s*(do\s+)?(ping|tracert|trace\S*|nslookup|curl|telnet|ipconfig\s+\/renew)(\s|$)/i, FAILED = /timed out|unreachable|could not|failed|refused|can't find|expired|unable to|0 percent|[1-9]\d* percent \([1-4]\/5\)|Lost = [1-4]/i;
+  var NETCMD = /^\s*(do\s+)?(ping|tracert|trace\S*|nslookup|curl|telnet|ipconfig\s+\/renew)(\s|$)/i, FAILED = /timed out|unreachable|could not|failed|refused|denied|invalid|can't find|expired|unable to|0 percent|[1-9]\d* percent \([1-4]\/5\)|Lost = [1-4]/i;
   function stepsBadge() { $('sSteps').textContent = S.net.trace.length ? 'Packet steps (' + S.net.trace.length + ')' : 'Packet steps'; }
   function runLine(line) {
     var d = cur(); if (!d || d.type === 'hub') return;
-    var secret = C.awaiting(d); d.term.push(C.prompt(d) + (secret ? '' : line));
+    var secret = C.awaiting(d), tr0 = S.net.trace; d.term.push(C.prompt(d) + (secret ? '' : line));
     var out = C.exec(S.net, d, line);
     if (out === '\f') d.term = []; else if (out) d.term.push(out);
     if (d.term.length > 400) d.term = d.term.slice(-400);
     S.hidx = -1; render(); dock(); save();
-    if (!secret && NETCMD.test(line) && S.net.trace.length) { loadSteps(); stepsBadge(); if (FAILED.test(out) && !exam()) status('That did not fully succeed. Open <b>Packet steps</b> and press <b>Why did it fail?</b>'); }
+    if (S.net.trace !== tr0 && S.net.trace.length) { loadSteps(); stepsBadge(); if (FAILED.test(out) && !exam()) status('That did not fully succeed. Open <b>Packet steps</b> and press <b>Why did it fail?</b>'); }
   }
   $('tIn').addEventListener('keydown', function (e) {
     var d = cur(), i = $('tIn'); if (!d) return; var ios = d.type === 'router' || d.type === 'switch';
@@ -1436,7 +1724,7 @@ var QL = (function (E, C) {
     $('stepIntro').classList.toggle('hide', S.net.trace.length > 0); $('stWhy').classList.toggle('hide', exam());
   }
   function row(k, v) { return '<div>' + k + ': <span>' + esc(v) + '</span></div>'; }
-  var ICT = { 'echo-request': 'Echo request (type 8)', 'echo-reply': 'Echo reply (type 0)', 'ttl-exceeded': 'Time exceeded (type 11)', 'unreachable': 'Destination unreachable (type 3)' }, PORTS = { 53: ' (DNS)', 67: ' (DHCP server)', 68: ' (DHCP client)', 80: ' (HTTP)', 23: ' (Telnet)', 25: ' (SMTP)' };
+  var ICT = { 'echo-request': 'Echo request (type 8)', 'echo-reply': 'Echo reply (type 0)', 'ttl-exceeded': 'Time exceeded (type 11)', 'unreachable': 'Destination unreachable (type 3)' }, PORTS = { 22: ' (SSH)', 53: ' (DNS)', 67: ' (DHCP server)', 68: ' (DHCP client)', 80: ' (HTTP)', 23: ' (Telnet)', 25: ' (SMTP)' };
   function pn(p) { return p + (PORTS[p] || (p >= 49152 ? ' (temporary)' : '')); }
   function showStep(i, anim, lead) {
     var tr = S.net.trace; if (!tr.length) return; i = Math.max(0, Math.min(tr.length - 1, i)); S.step = i; var e = tr[i], h = lead ? '<p class="msg ' + lead[0] + '">' + lead[1] + '</p>' : '';
@@ -1453,7 +1741,7 @@ var QL = (function (E, C) {
         h += '<div class="layer l3"><b>IPv4 (layer 3)</b>' + row('Source IP', p.src) + row('Destination IP', p.dst + (p.dst === '255.255.255.255' ? ' (broadcast)' : '')) + row('TTL', p.ttl) + row('Protocol', p.icmp ? 'ICMP (1)' : (p.udp ? 'UDP (17)' : 'TCP (6)')) + '</div>';
         if (p.icmp) h += '<div class="layer l4"><b>ICMP</b>' + row('Message', ICT[p.icmp.type]) + '</div>';
         else if (p.udp) { var a = p.udp.app; h += '<div class="layer l4"><b>UDP (layer 4)</b>' + row('Source port', pn(p.udp.sport)) + row('Destination port', pn(p.udp.dport)) + '</div><div class="layer l7"><b>' + a.proto + ' (application)</b>' + (a.proto === 'DHCP' ? row('Message', a.type) + row('Client MAC', a.chaddr) + (a.yiaddr ? row('Address for the client', a.yiaddr) : '') + (a.mask ? row('Subnet mask', a.mask) + row('Default gateway', a.router || 'none') + row('DNS server', a.dns || 'none') : '') : row('Question', a.q) + (a.a === undefined ? '' : row('Answer', a.a || 'no such name'))) + '</div>'; }
-        else { var t = p.tcp; h += '<div class="layer l4"><b>TCP (layer 4)</b>' + row('Source port', pn(t.sport)) + row('Destination port', pn(t.dport)) + row('Flags', t.flags.replace(/,/g, ', ')) + row('Sequence number', t.seq) + row('Acknowledgement number', t.ack) + '</div>' + (t.data ? '<div class="layer l7"><b>HTTP (application)</b>' + t.data.split('\n').filter(Boolean).slice(0, 3).map(function (x) { return '<div><span>' + esc(x) + '</span></div>'; }).join('') + '</div>' : ''); }
+        else { var t = p.tcp; h += '<div class="layer l4"><b>TCP (layer 4)</b>' + row('Source port', pn(t.sport)) + row('Destination port', pn(t.dport)) + row('Flags', t.flags.replace(/,/g, ', ')) + row('Sequence number', t.seq) + row('Acknowledgement number', t.ack) + '</div>' + (t.data ? '<div class="layer l7"><b>' + (t.enc ? 'SSH (application, encrypted)' : (t.sport === 23 || t.dport === 23 ? 'Telnet (application, not encrypted)' : 'HTTP (application)')) + '</b>' + t.data.split('\n').filter(Boolean).slice(0, 3).map(function (x) { return '<div><span>' + esc(x) + '</span></div>'; }).join('') + '</div>' : ''); }
       }
     }
     h += '<div style="margin-top:6px"><b>What happened here</b><ul>' + (e.notes.length ? e.notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') : '<li>Nothing further.</li>') + '</ul></div>';
@@ -1523,10 +1811,10 @@ var QL = (function (E, C) {
   /* ---------- labs ---------- */
   function hhmm() { var t = new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; }; return p(t.getHours()) + ':' + p(t.getMinutes()); }
   function labPane() {
-    var lb = lab(), ex = exam(), h = '<label for="labSel"><b>Lab</b></label><select id="labSel"><option value="0">Free build (no lab)</option>' + L.labs.concat(S.custom ? [S.custom] : []).map(function (l) { return '<option value="' + l.id + '"' + (l.id === S.lab ? ' selected' : '') + '>' + esc(l.title) + (l.custom ? ' (lab pack)' : '') + '</option>'; }).join('') + '</select>';
+    var lb = lab(), ex = exam(), h = '<label for="labSel"><b>Lab</b></label><select id="labSel"><option value="0">Free build (no lab)</option>' + [['Networking', function (l) { return !l.sec; }], ['Security', function (l) { return !!l.sec; }]].map(function (g) { return '<optgroup label="' + g[0] + '">' + L.labs.filter(g[1]).map(function (l) { return '<option value="' + l.id + '"' + (l.id === S.lab ? ' selected' : '') + '>' + esc(l.title) + '</option>'; }).join('') + '</optgroup>'; }).join('') + (S.custom ? '<option value="' + S.custom.id + '"' + (S.custom.id === S.lab ? ' selected' : '') + '>' + esc(S.custom.title) + ' (lab pack)</option>' : '') + '</select>';
     if (!lb) h += '<p class="goal">Build any network you like. Choose a lab above for guided, self-checking practice. New here? Open Help for a two-minute tour.</p>';
     else {
-      h += (ex ? '<p class="msg bad" style="font-weight:600">Exam mode: hints and step results are hidden.</p>' : '') + '<p class="goal">' + esc(lb.goal) + '</p><div class="row">' + (!lb.custom && !ex ? '<a class="btn" href="' + LESSONS + 'lab' + (lb.id < 10 ? '0' : '') + lb.id + '.html" target="_blank" rel="noopener">Open the lesson</a>' : '') + '<button id="labReset">Restart this lab</button></div><ol class="steps">' + lb.steps.map(function (s, i) {
+      h += (ex ? '<p class="msg bad" style="font-weight:600">Exam mode: hints and step results are hidden.</p>' : '') + '<p class="goal">' + esc(lb.goal) + '</p><div class="row">' + (!lb.custom && !ex ? '<a class="btn" href="' + LESSONS + (lb.sec ? 'sec0' + lb.sec : 'lab' + (lb.id < 10 ? '0' : '') + lb.id) + '.html" target="_blank" rel="noopener">Open the lesson</a>' : '') + '<button id="labReset">Restart this lab</button></div><ol class="steps">' + lb.steps.map(function (s, i) {
         var r = S.res && !ex ? (S.res[i] ? ' ok' : ' no') : '', a = '';
         if (s.ask === 'text') a = '<div class="ask"><input type="text" data-a="' + i + '" value="' + esc(S.ans[i] || '') + '" placeholder="' + esc(s.ph || 'Your answer') + '" aria-label="Answer for step ' + (i + 1) + '"></div>';
         else if (s.ask) a = '<div class="ask" role="radiogroup" aria-label="Answer for step ' + (i + 1) + '">' + s.ask.map(function (o, j) { return '<label><input type="radio" name="a' + i + '" data-a="' + i + '" value="' + j + '"' + (String(S.ans[i]) === String(j) ? ' checked' : '') + '> ' + esc(o) + '</label>'; }).join('') + '</div>';
@@ -1562,7 +1850,7 @@ var QL = (function (E, C) {
     var lb = lab(), m = $('subMsg'), ex = exam(); if (!lb) return;
     if (!S.name.trim()) { m.className = 'msg bad'; m.textContent = 'Enter your name first.'; $('stuName').focus(); return; }
     S.res = L.check(lb, S.net, S.ans); S.checkedAt = hhmm(); var res = S.res, P = res.filter(Boolean).length, code = L.code(lb.id, S.name, res), when = stamp();
-    var fn = ((lb.custom ? 'Lab_' + lb.title.slice(0, 24) : 'Lab' + lb.id) + '_' + S.name).replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_submission';
+    var fn = ((lb.custom ? 'Lab_' + lb.title.slice(0, 24) : (lb.sec ? 'Security' + lb.sec : 'Lab' + lb.id)) + '_' + S.name).replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_submission';
     var ansTxt = function (s, i) { if (!s.ask) return ''; var a = S.ans[i]; if (a === undefined || a === '') return 'Answer: (none)'; return 'Answer: ' + (s.ask === 'text' ? a : s.ask[+a]); };
     if (pdf) {
       var ln = ['Q Net submission sheet' + (ex ? ' (exam mode)' : ''), '', lb.title, 'Name:        ' + S.name, 'Course:      ' + (S.course || '-'), 'Saved:       ' + when].concat(ex ? [] : ['Steps done:  ' + P + ' of ' + res.length]).concat(['Result code: ' + code, '', 'STEPS', '']);
